@@ -1,0 +1,1084 @@
+// Rozana: daily Hindi and Gujarati. Plain script, no build step.
+{
+const C = window.BH;
+const app = document.getElementById('app');
+const DAY = 864e5;
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const use = n => (window.claude && window.claude.use) ? window.claude.use(n).catch(() => null) : Promise.resolve(null);
+const pad2 = n => String(n).padStart(2, '0');
+const dayKey = (t = new Date()) => t.getFullYear() + '-' + pad2(t.getMonth() + 1) + '-' + pad2(t.getDate());
+const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const LANG = {hi: {name: 'Hindi', word: 'हिन्दी', code: 'hi'}, gu: {name: 'Gujarati', word: 'ગુજરાતી', code: 'gu'}};
+const other = l => l === 'hi' ? 'gu' : 'hi';
+
+function toast(msg) {
+  const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg;
+  document.body.append(t); setTimeout(() => t.remove(), 3200);
+}
+
+// ---------- content registry ----------
+const ITEMS = {};
+const UNITS = {};
+function buildRegistry() {
+  for (const lang of ['hi', 'gu']) {
+    C[lang].units.forEach((u, ui) => {
+      u.id = lang + '-u' + (ui + 1); u.lang = lang; u.index = ui;
+      u.lines = u.dialogue.map((l, i) => ({id: u.id + '-d' + i, lang, who: l[0], t: l[1], tr: l[2], en: l[3], kind: 'line', unit: u.id}));
+      u.cards = u.phrases.map((p, i) => ({id: u.id + '-c' + i, lang, t: p[0], tr: p[1], en: p[2], reg: p[3], note: p[4] || '', kind: 'phrase', unit: u.id}));
+      for (const x of [...u.lines, ...u.cards]) ITEMS[x.id] = x;
+      UNITS[u.id] = u;
+    });
+  }
+  C.hi.writing.forEach((w, i) => { ITEMS['hi-w' + i] = {id: 'hi-w' + i, lang: 'hi', t: w[0], tr: w[1], en: w[2], focus: w[3], kind: 'write'}; });
+  C.gu.script.forEach((L, li) => {
+    L.items = L.letters.map((r, i) => ({id: 'gu-s' + li + '-' + i, lang: 'gu', t: r[0], dev: r[1], sound: r[2], ex: r[3], extr: r[4], exen: r[5], kind: 'letter', lesson: li}));
+    for (const x of L.items) ITEMS[x.id] = x;
+  });
+}
+
+// ---------- state + storage ----------
+const S = {profile: null, cards: {}, reviews: {}, mode: 'local', uid: null};
+const defProfile = () => ({v: 1, placed: {hi: false, gu: false}, known: [], pos: {hi: {u: 0, c: 0}, gu: {u: 0, c: 0}}, script: 0, writeNext: 0, lastLang: null, days: [], rate: 0.9, engine: 'claude', sessions: {hi: 0, gu: 0}});
+const LKEY = 'rozana:v1';
+const store = {
+  db: null, col: null, pending: new Map(), busy: false,
+  async init() {
+    const [db, user] = await Promise.all([use('db'), use('user')]);
+    let uid = null;
+    try { uid = user ? await user.id() : null; } catch {}
+    if (db && uid) {
+      this.db = db; S.uid = uid;
+      this.col = db.collection('data/users/' + uid);
+      try {
+        const snap = await Promise.race([this.col.get(), sleep(10000).then(() => { throw {code: 'timeout'}; })]);
+        for (const d of snap.docs) {
+          if (!d.exists) continue;
+          const v = d.data();
+          if (d.id === 'profile') S.profile = {...defProfile(), ...JSON.parse(JSON.stringify(v))};
+          else if (d.id.startsWith('c_')) S.cards[d.id.slice(2)] = {...v};
+        }
+        S.mode = 'sync';
+      } catch (e) {
+        console.warn('db read failed', e);
+        this.col = null; S.mode = 'offline';
+      }
+      this.watchReviews();
+    }
+    if (S.mode !== 'sync') {
+      try {
+        const raw = JSON.parse(localStorage.getItem(LKEY) || 'null');
+        if (raw) { S.profile = {...defProfile(), ...raw.profile}; S.cards = raw.cards || {}; }
+      } catch {}
+      if (!this.db) this.loadLocalReviews();
+    }
+    if (!S.profile) S.profile = defProfile();
+  },
+  saveLocal() {
+    if (S.mode === 'sync') return;
+    try { localStorage.setItem(LKEY, JSON.stringify({profile: S.profile, cards: S.cards})); } catch {}
+  },
+  put(docId, data) {
+    if (S.mode !== 'sync') { this.saveLocal(); return; }
+    this.pending.set(docId, data); this.flush();
+  },
+  saveProfile() { this.put('profile', JSON.parse(JSON.stringify(S.profile))); },
+  saveCard(id) { this.put('c_' + id, S.cards[id]); },
+  async flush() {
+    if (this.busy) return; this.busy = true;
+    while (this.pending.size) {
+      const [k, v] = this.pending.entries().next().value; this.pending.delete(k);
+      for (let tries = 0; tries < 2; tries++) {
+        try { await this.col.doc(k).set(v); break; }
+        catch (e) {
+          if (e && e.code === 'unavailable' && tries === 0) { await sleep(700 + Math.random() * 900); continue; }
+          console.warn('save failed', k, e);
+          if (e && e.code === 'quota_exceeded') toast('Storage is full: progress could not be saved.');
+          break;
+        }
+      }
+    }
+    this.busy = false;
+  },
+  watchReviews() {
+    try {
+      this.db.collection('reviews').onSnapshot(snap => {
+        const m = {};
+        for (const d of snap.docs) if (d.exists) m[d.id] = d.data();
+        S.reviews = m;
+        if (route() === 'family') refreshFamilyBadges();
+      }, e => console.warn('reviews', e));
+    } catch (e) { console.warn(e); }
+  },
+  loadLocalReviews() {
+    try { S.reviews = JSON.parse(localStorage.getItem('rozana:fam') || '{}'); } catch { S.reviews = {}; }
+  },
+  async saveReview(id, r) {
+    S.reviews[id] = r;
+    if (this.db) {
+      try { await this.db.collection('reviews').doc(id).set(r); return true; }
+      catch (e) { console.warn(e); toast(e && e.code === 'invalid_argument' ? 'You need edit access to save feedback. Use Copy below instead.' : 'Could not save. Try again.'); return false; }
+    }
+    try { localStorage.setItem('rozana:fam', JSON.stringify(S.reviews)); } catch {}
+    return true;
+  }
+};
+
+// ---------- scheduler (FSRS-4.5) ----------
+const W = [0.4872, 1.4003, 3.7145, 13.8206, 5.1618, 1.2298, 0.8975, 0.031, 1.6474, 0.1367, 1.0461, 2.1072, 0.0793, 0.3246, 1.587, 0.2272, 2.8755];
+const DECAY = -0.5, FACTOR = 19 / 81;
+const clampD = d => Math.min(10, Math.max(1, d));
+const D0 = g => clampD(W[4] - (g - 3) * W[5]);
+function schedule(c, g, now = Date.now()) {
+  let s, d, reps, lapses;
+  if (!c || !c.s) { s = W[g - 1]; d = D0(g); reps = 1; lapses = g === 1 ? 1 : 0; }
+  else {
+    const t = Math.max(0, (now - c.last) / DAY);
+    const R = Math.pow(1 + FACTOR * t / c.s, DECAY);
+    d = clampD(W[7] * D0(3) + (1 - W[7]) * (c.d - W[6] * (g - 3)));
+    if (g === 1) { s = Math.min(c.s, W[11] * Math.pow(c.d, -W[12]) * (Math.pow(c.s + 1, W[13]) - 1) * Math.exp(W[14] * (1 - R))); lapses = (c.lapses || 0) + 1; }
+    else { s = c.s * (1 + Math.exp(W[8]) * (11 - c.d) * Math.pow(c.s, -W[9]) * (Math.exp(W[10] * (1 - R)) - 1) * (g === 2 ? W[15] : 1) * (g === 4 ? W[16] : 1)); lapses = c.lapses || 0; }
+    reps = (c.reps || 0) + 1;
+  }
+  s = Math.max(0.1, s);
+  const days = g === 1 ? 0 : Math.min(365, Math.max(1, Math.round(s)));
+  return {s: +s.toFixed(3), d: +d.toFixed(3), reps, lapses, last: now, due: g === 1 ? now + 10 * 60e3 : now + days * DAY};
+}
+const fmtIv = ms => ms < 3600e3 ? Math.round(ms / 60e3) + ' min' : ms < 1.5 * DAY ? '1 day' : ms < 45 * DAY ? Math.round(ms / DAY) + ' days' : Math.round(ms / (30 * DAY)) + ' mo';
+function grade(id, g) {
+  S.cards[id] = schedule(S.cards[id], g);
+  store.saveCard(id);
+}
+function seedKnown(ids) {
+  const now = Date.now();
+  for (const id of ids) {
+    if (S.cards[id]) continue;
+    S.cards[id] = {s: +(6 + Math.random() * 10).toFixed(3), d: 5, reps: 1, lapses: 0, last: now, due: now + Math.round(2 + Math.random() * 12) * DAY};
+    store.saveCard(id);
+  }
+}
+
+// ---------- speech ----------
+const ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9v6h4l5 4V5L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"/></svg>';
+const SAY = [];
+const sayBtn = (text, lang, label = '') => { SAY.push({text, lang}); return `<button class="say" data-say="${SAY.length - 1}" aria-label="Play ${esc(label || 'audio')}">${ICON}${label ? esc(label) : ''}</button>`; };
+const speech = {
+  t: null, warnedGu: false,
+  async init() { this.t = await use('tts'); },
+  async say(text, lang) {
+    const rate = S.profile.rate || 0.9;
+    if (S.profile.engine === 'claude' && this.t) {
+      try { await this.t.speak(text, {language: lang, rate}); return; }
+      catch (e) {
+        if (e && e.code === 'not_granted') this.t = null;
+        if (e && (e.code === 'busy' || e.code === 'rate_limited')) { toast('Voice is busy, try again in a moment.'); return; }
+      }
+    }
+    this.device(text, lang, rate);
+  },
+  device(text, lang, rate) {
+    const ss = window.speechSynthesis;
+    if (!ss) { toast('No voice is available on this device.'); return; }
+    ss.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = lang === 'hi' ? 'hi-IN' : 'gu-IN';
+    const v = ss.getVoices().find(v => v.lang && v.lang.toLowerCase().startsWith(lang));
+    if (v) u.voice = v;
+    else if (lang === 'gu' && !this.warnedGu) { this.warnedGu = true; toast('This device has no Gujarati voice. Try the Claude voice in Settings.'); }
+    u.rate = rate; ss.speak(u);
+  },
+  async sayLines(lines, lang) {
+    const rate = S.profile.rate || 0.9;
+    if (S.profile.engine === 'claude' && this.t) {
+      try { await this.t.speak(lines.map(l => ({text: l, language: lang})), {rate}); return; } catch {}
+    }
+    for (const l of lines) { this.device(l, lang, rate); await new Promise(r => { const iv = setInterval(() => { if (!speechSynthesis.speaking) { clearInterval(iv); r(); } }, 200); }); }
+  }
+};
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-say]');
+  if (!b) return;
+  const s = SAY[+b.dataset.say]; if (!s) return;
+  b.classList.add('on'); speech.say(s.text, s.lang).finally(() => b.classList.remove('on'));
+});
+
+// ---------- Claude ----------
+const ai = {s: null, img: false, async init() { this.s = await use('sample'); try { this.img = !!(this.s && (await this.s.limits()).images); } catch { this.img = false; } }};
+async function askJSON(prompt) {
+  const v = await ai.s.json(prompt);
+  return typeof v === 'string' ? JSON.parse(v) : v;
+}
+async function moreExamples(item, out, btn) {
+  if (!ai.s) return;
+  btn.disabled = true; out.hidden = false; out.textContent = 'Asking Claude for natural examples…';
+  const L = LANG[item.lang].name;
+  const prompt = `You are a native ${L} speaker helping a learner sound natural, not textbook-formal. The phrase: "${item.t}" (${item.tr}), meaning "${item.en}", register: ${item.reg}. ${item.note ? 'Teacher note: ' + item.note : ''}
+Give 3 short example sentences that people actually say in everyday spoken ${L}, using this phrase or its pattern. Match the register. Mix in English words only where natives normally do. Write ${L} in ${item.lang === 'hi' ? 'Devanagari' : 'Gujarati'} script.
+Return only JSON: {"examples":[{"t":"sentence in script","tr":"simple romanization","en":"natural English"}]}`;
+  try {
+    const r = await askJSON(prompt);
+    const ex = (r && r.examples || []).slice(0, 3);
+    out.innerHTML = ex.map(x => `<div class="line">${sayBtn(String(x.t || ''), item.lang)}<div class="t">${esc(x.t)}</div><div class="tr">${esc(x.tr)}</div><div class="en">${esc(x.en)}</div></div>`).join('') + '<p class="small mute">Written by Claude: double-check with family.</p>';
+    out.classList.add('lines');
+  } catch (e) {
+    out.textContent = e && e.code === 'rate_limited' ? 'Claude is busy right now. Try again later.' : 'Could not get examples right now.';
+  }
+  btn.disabled = false;
+}
+async function checkWriting(item, pad, out, btn) {
+  if (!ai.s || !ai.img) return;
+  if (pad.empty()) { toast('Write something first.'); return; }
+  btn.disabled = true; out.hidden = false; out.textContent = 'Claude is looking at your writing…';
+  const L = LANG[item.lang].name;
+  const target = item.t;
+  const prompt = `A learner practising ${L} handwriting was asked to write: "${target}"${item.tr ? ` (${item.tr})` : ''}${item.en ? `, meaning "${item.en}"` : ''}. The attached image is their handwriting on a pad, black ink on white.
+Judge it like a kind, precise ${L} teacher. Begin your reply with exactly one word: CORRECT, CLOSE, or NOT YET. Then, in at most 3 short sentences, name specific problems (wrong letter, vowel sign on the wrong side, ${item.lang === 'gu' ? 'a top line that Gujarati does not use' : 'missing or broken top line (shirorekha)'}, missing nukta or dot, a conjunct formed wrongly, proportions) and how to fix each. If it is correct, give one tip to make it look more native. Plain text, no markdown.`;
+  try {
+    const blob = await pad.blob();
+    const r = await ai.s(prompt, {images: [blob]});
+    out.textContent = r.text || '';
+  } catch (e) {
+    out.textContent = e && e.code === 'rate_limited' ? 'Claude is busy right now. Try again later.' : 'Could not check right now.';
+  }
+  btn.disabled = false;
+}
+
+// ---------- speaking or typing answers ----------
+const dict = {
+  d: null, target: null, base: '', btn: null, noLang: new Set(),
+  async init() {
+    this.d = await use('dictation');
+    if (!this.d) return;
+    this.d.onPartial(({text}) => { if (this.target) this.target.value = (this.base + text).trimStart(); });
+    this.d.onFinal(({text}) => { if (!this.target) return; this.base = (this.base + text).trimStart(); this.target.value = this.base; });
+    this.d.onState(({state, reason}) => {
+      const on = state !== 'idle';
+      if (this.btn && this.btn.isConnected) { this.btn.classList.toggle('on', on); this.btn.textContent = on ? 'Stop' : 'Speak'; }
+      if (!on && reason === 'not_granted') { this.d = null; if (this.btn) this.btn.hidden = true; }
+      if (!on && reason === 'rate_limited') toast('Speech is busy. Try again in a moment.');
+    });
+  },
+  stop() { if (this.d && this.d.active()) this.d.stop().catch(() => {}); this.target = null; }
+};
+function bindMic(btn, input, lang) {
+  if (!dict.d) { btn.hidden = true; return; }
+  btn.hidden = false;
+  btn.onclick = () => {
+    if (dict.d.active()) { dict.d.stop().catch(() => {}); return; }
+    dict.target = input; dict.btn = btn; dict.base = input.value ? input.value + ' ' : '';
+    const opts = lang && !dict.noLang.has(lang) ? {language: lang} : {};
+    dict.d.start(opts).catch(e => {
+      const c = e && e.code;
+      if (c === 'not_granted') btn.hidden = true;
+      else if (c === 'unavailable' && opts.language) { dict.noLang.add(lang); toast(`Speaking in ${LANG[lang].name} isn't available here. Tap Speak again to dictate in English letters.`); }
+      else if (c === 'rate_limited') toast('Speech is busy. Try again in a moment.');
+    });
+  };
+}
+function answerBox(placeholder) {
+  return `<div class="answer">
+    <div class="ansrow"><input type="text" id="ansIn" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${esc(placeholder)}" aria-label="Your answer"><button class="btn ghost" id="mic" hidden>Speak</button></div>
+    <div class="row" id="ansBtns"><button class="btn big" id="check">Check</button><button class="btn ghost" id="easier">Give me choices</button><button class="btn ghost" id="show">Just show me</button></div>
+    <div id="choices" class="opts" hidden></div></div>
+    <div id="judge" class="ai" hidden></div>`;
+}
+const STOP = new Set(['the', 'an', 'is', 'it', 'to', 'of', 'you', 'me', 'my', 'and', 'or', 'do', 'be', 'are', 'am', 'so', 'just', 'some']);
+function localJudge(answer, target) {
+  const norm = s => String(s).toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(w => w.length > 1 && !STOP.has(w));
+  const a = new Set(norm(answer)), t = norm(target);
+  if (!t.length) return 'close';
+  const hit = t.filter(w => a.has(w)).length / t.length;
+  return hit >= 0.6 ? 'correct' : hit >= 0.3 ? 'close' : 'wrong';
+}
+const scriptName = l => l === 'hi' ? 'Devanagari' : 'Gujarati script';
+async function judgeAnswer(kind, it, answer, shown) {
+  const L = LANG[it.lang].name;
+  if (ai.s) {
+    const prompt = kind === 'meaning'
+      ? `You are checking a ${L} learner's understanding. They ${shown.heard ? 'heard' : 'read'}: "${shown.t}" (${shown.tr}). It means: "${shown.en}". Their answer, typed or dictated, possibly loose or casual: "${answer}".
+Verdict: "correct" if they clearly understood (any wording counts), "close" if they got the gist but missed or changed a meaningful part, "wrong" otherwise. Feedback: one short, kind, specific sentence; name the nuance they missed, if any. Return only JSON: {"verdict":"correct|close|wrong","feedback":"..."}`
+      : `You are checking a ${L} learner's speaking. They had to say, in natural everyday ${L}: "${it.en}"${it.reg ? ` (register: ${it.reg})` : ''}. One model answer: "${it.t}" (${it.tr}). Their answer, typed in ${scriptName(it.lang)} or English letters, or from speech recognition with spelling mistakes: "${answer}".
+Judge it like a friendly native speaker. "correct" if a native would accept it as a natural way to say this (other wordings are fine; ignore spelling and romanization differences), "close" if understandable but with a grammar slip or unnatural wording, "wrong" if the meaning is off. Feedback: one or two short sentences. If close or wrong, give the most natural fix of THEIR sentence. Return only JSON: {"verdict":"correct|close|wrong","feedback":"...","fix":{"t":"in ${scriptName(it.lang)}","tr":"romanization"}}`;
+    try { const r = await askJSON(prompt); if (r && r.verdict) return r; }
+    catch (e) { if (e && e.code === 'rate_limited') toast('Claude is busy, so this was checked more simply.'); }
+  }
+  const v = localJudge(answer, kind === 'meaning' ? shown.en : it.tr);
+  return {verdict: v, feedback: v === 'correct' ? 'Looks right.' : 'Compare with the answer below.'};
+}
+async function makeVariation(it) {
+  const L = LANG[it.lang].name;
+  const r = await askJSON(`Write one new, short sentence in everyday spoken ${L} that uses this phrase or its pattern: "${it.t}" (${it.tr}) = "${it.en}". Put it in a different situation from the original: the kind of thing people really say to family or friends. Under 12 words, natural, English loanwords only where natives use them. Script: ${scriptName(it.lang)}. Return only JSON: {"t":"sentence","tr":"simple romanization","en":"natural English meaning"}`);
+  if (!r || !r.t || !r.en) throw new Error('bad');
+  return {t: String(r.t), tr: String(r.tr || ''), en: String(r.en)};
+}
+const VERDICT = {correct: ['Right!', 'ok', 3], close: ['Almost', 'mid', 2], wrong: ['Not quite', 'bad', 1]};
+function suggestGrade(g) {
+  app.querySelectorAll('[data-g]').forEach(b => b.classList.toggle('sug', +b.dataset.g === g));
+  const h = document.getElementById('grSug');
+  if (h) h.textContent = g ? `Suggested: ${['Forgot', 'Hard', 'Got it', 'Easy'][g - 1]}. You can pick another.` : '';
+}
+function renderRecall(st, it, L) {
+  const m = st.mode;
+  const v = m === 'variation' ? st.v : null;
+  const shown = v ? {...v, heard: false} : {t: it.t, tr: it.tr, en: it.en, heard: m === 'listen'};
+  const meaning = m !== 'produce';
+  const noMic = !dict.d;
+  let front = '', prompt = '';
+  if (m === 'recognize') { front = `<div class="big" lang="${it.lang}">${esc(it.t)}</div>`; prompt = 'What does this mean? Say or type it in English.'; }
+  else if (m === 'listen') { front = `<div>${sayBtn(it.t, it.lang, 'Play')}</div>`; prompt = 'Listen. What does it mean? Say or type it in English.'; }
+  else if (m === 'variation') { front = `<div class="row">${sayBtn(v.t, it.lang)}</div><div class="big" lang="${it.lang}">${esc(v.t)}</div>`; prompt = `A new sentence using “${esc(it.t)}”. What does it mean?`; }
+  else { front = `<div class="en" style="font-size:26px">${esc(it.en)}</div><div>${regTag(it.reg)}</div>`; prompt = `Say it in ${L.name}. Speak, or type in ${scriptName(it.lang)} or English letters.`; }
+  const ph = meaning ? (noMic ? "Type the meaning (or use your keyboard's mic)" : 'Type the meaning, or tap Speak') : (noMic ? `Type it in ${L.name} (or use your keyboard's mic)` : `Type it in ${L.name}, or tap Speak`);
+  const back = `${v ? `<div class="row">${sayBtn(v.t, it.lang)}<span class="big" lang="${it.lang}" style="font-size:28px">${esc(v.t)}</span></div><div class="tr">${esc(v.tr)}</div><div class="en">${esc(v.en)}</div><p class="small mute">Built on the phrase you learned:</p>` : ''}
+    ${m !== 'recognize' || v ? `<div class="big" lang="${it.lang}" ${v ? 'style="font-size:26px"' : ''}>${esc(it.t)}</div>` : ''}<div class="row">${sayBtn(it.t, it.lang)}${regTag(it.reg)}</div><div class="tr">${esc(it.tr)}</div><div class="en">${esc(it.en)}</div>${it.note ? `<div class="note small">${esc(it.note)}</div>` : ''}${famHTML(it.id)}
+    ${ai.s ? '<div><button class="btn ghost" id="more">More examples from Claude</button></div><div class="ai" id="moreOut" hidden></div>' : ''}`;
+  const html = `<div class="kicker">${st.first ? 'Quick check' : v ? 'Review · new sentence' : 'Review'}</div>${front}<p class="mute">${prompt}</p>
+    <div id="ansWrap">${answerBox(ph)}</div>
+    <div id="back" hidden>${back}</div>
+    <div id="gr" hidden>${gradeRow(it.id)}</div>`;
+  const bind = () => {
+    const input = document.getElementById('ansIn');
+    bindMic(document.getElementById('mic'), input, meaning ? null : it.lang);
+    const reveal = g => {
+      dict.stop();
+      document.getElementById('ansBtns').hidden = true;
+      document.getElementById('back').hidden = false; document.getElementById('gr').hidden = false;
+      input.disabled = true; document.getElementById('mic').hidden = true;
+      suggestGrade(g);
+      if (!meaning) speech.say(it.t, it.lang);
+    };
+    const check = async () => {
+      const ans = input.value.trim();
+      if (!ans) { toast('Say or type an answer first, or tap "Give me choices".'); input.focus(); return; }
+      const cb = document.getElementById('check'); cb.disabled = true; cb.textContent = 'Checking…';
+      const r = await judgeAnswer(meaning ? 'meaning' : 'produce', it, ans, shown);
+      const [label, cls, g] = VERDICT[r.verdict] || VERDICT.close;
+      const j = document.getElementById('judge'); j.hidden = false;
+      const fix = r.fix && r.fix.t && r.verdict !== 'correct' ? `<div class="row">${sayBtn(String(r.fix.t), it.lang)}<span class="big" lang="${it.lang}" style="font-size:24px">${esc(r.fix.t)}</span><span class="tr">${esc(r.fix.tr || '')}</span></div>` : '';
+      j.innerHTML = `<b class="verdict ${cls}">${label}</b> ${esc(r.feedback || '')}${fix}`;
+      reveal(g);
+    };
+    document.getElementById('check').onclick = check;
+    input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); check(); } });
+    document.getElementById('show').onclick = () => reveal(0);
+    document.getElementById('easier').onclick = () => {
+      dict.stop();
+      const box = document.getElementById('choices');
+      const pool = shuffle(Object.values(ITEMS).filter(x => x.lang === it.lang && x.kind === 'phrase' && x.id !== it.id && x.en !== it.en)).slice(0, 3);
+      const right = meaning ? shown.en : it.t;
+      const opts = shuffle([right, ...pool.map(x => meaning ? x.en : x.t)]);
+      box.innerHTML = opts.map((o, i) => `<button data-c="${i}" ${meaning ? '' : `lang="${it.lang}" style="font-size:24px"`}>${esc(o)}</button>`).join('');
+      box.hidden = false; document.getElementById('ansBtns').hidden = true;
+      box.querySelectorAll('[data-c]').forEach(b => b.onclick = () => {
+        const ok = opts[+b.dataset.c] === right;
+        box.querySelectorAll('[data-c]').forEach(x => { x.disabled = true; if (opts[+x.dataset.c] === right) x.classList.add('right'); });
+        if (!ok) b.classList.add('wrong');
+        reveal(ok ? 2 : 1);
+      });
+    };
+    const mb = document.getElementById('more');
+    if (mb) mb.onclick = () => moreExamples(it, document.getElementById('moreOut'), mb);
+    bindGrades(it.id, st.first);
+    if (m === 'listen') speech.say(it.t, it.lang);
+  };
+  return {html, bind};
+}
+
+// ---------- make your own sentences ----------
+function learnedPhrases(lang) { return Object.keys(S.cards).filter(id => ITEMS[id] && ITEMS[id].lang === lang && ITEMS[id].kind === 'phrase').map(id => ITEMS[id]); }
+async function makeChallenge(lang) {
+  const L = LANG[lang].name;
+  let pool = shuffle(learnedPhrases(lang)).slice(0, 8);
+  if (pool.length < 4) pool = C[lang].units[0].cards.concat(C[lang].units[1] ? C[lang].units[1].cards : []).slice(0, 8);
+  const seed = ['family dinner', 'a friend\'s birthday', 'school or homework', 'cricket', 'a phone call', 'shopping', 'travel or a trip', 'a cousin visiting', 'food', 'weekend plans', 'something that went wrong', 'giving advice'][Math.floor(Math.random() * 12)];
+  const r = await askJSON(`You design speaking practice for a teenager learning natural, everyday ${L}. Their goal is real conversations with family and friends, not textbook sentences. Phrases and patterns they have learned:
+${pool.map(p => `- ${p.t} (${p.tr}) = ${p.en}`).join('\n')}
+Create ONE short real-life situation about ${seed} that makes them build their OWN sentence (one or two sentences) combining at least two of these patterns, plus a new detail they have to express. Don't give the ${L} answer. Return only JSON: {"situation":"1-2 sentences in English addressed to the learner, ending with what they should say","to":"who they are talking to, e.g. friend, Nani, shopkeeper","hints":["2 or 3 short pattern hints, each in ${scriptName(lang)} with romanization in brackets"]}`);
+  if (!r || !r.situation) throw new Error('bad');
+  return {situation: String(r.situation), to: String(r.to || ''), hints: (Array.isArray(r.hints) ? r.hints : []).slice(0, 3).map(String)};
+}
+async function judgeSentence(lang, ch, answer) {
+  const L = LANG[lang].name;
+  return askJSON(`A teenager learning natural spoken ${L} was given this situation: "${ch.situation}" (talking to: ${ch.to || 'someone'}). They answered, typed in ${scriptName(lang)} or English letters, or dictated (ignore spelling and romanization differences): "${answer}".
+Reply as a warm native speaker. verdict: "great" if natural (a native might say exactly this), "good" if understandable with small slips, "try again" if the meaning is unclear or wrong. feedback: at most 2 short English sentences naming the specific fix. natural: how a native would most naturally say what THEY meant, keeping their idea, in the right register for who they are talking to. also: one other common way people say it. Return only JSON: {"verdict":"great|good|try again","feedback":"...","natural":{"t":"in ${scriptName(lang)}","tr":"romanization","en":"English"},"also":{"t":"in ${scriptName(lang)}","tr":"romanization"}}`);
+}
+function challengeHTML(lang, ch, nextLabel) {
+  return `<div class="kicker">Make your own sentence</div>
+    <p class="en" style="font-size:22px">${esc(ch.situation)}</p>
+    ${ch.to ? `<p class="small mute">Talking to: ${esc(ch.to)}</p>` : ''}
+    ${ch.hints.length ? `<details><summary class="small">Hints</summary><ul>${ch.hints.map(h => `<li class="${lang}" lang="${lang}">${esc(h)}</li>`).join('')}</ul></details>` : ''}
+    <div class="ansrow"><input type="text" id="ansIn" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${dict.d ? `Tap Speak, or type in ${LANG[lang].name}` : `Type in ${LANG[lang].name} (or use your keyboard's mic)`}" aria-label="Your sentence"><button class="btn ghost" id="mic" hidden>Speak</button></div>
+    <p class="small mute">${scriptName(lang)} or English letters are both fine.</p>
+    <div class="row"><button class="btn big" id="check">Check my sentence</button><button class="btn ghost" id="nx">${esc(nextLabel)}</button></div>
+    <div id="judge" class="ai" hidden></div>`;
+}
+function bindChallenge(lang, ch, onNext) {
+  const input = document.getElementById('ansIn');
+  bindMic(document.getElementById('mic'), input, lang);
+  document.getElementById('nx').onclick = () => { dict.stop(); onNext(); };
+  const check = async () => {
+    const ans = input.value.trim();
+    if (!ans) { toast('Say or type your sentence first.'); input.focus(); return; }
+    dict.stop();
+    const cb = document.getElementById('check'); cb.disabled = true; cb.textContent = 'Checking…';
+    const j = document.getElementById('judge');
+    try {
+      const r = await judgeSentence(lang, ch, ans);
+      const cls = r.verdict === 'great' ? 'ok' : r.verdict === 'good' ? 'mid' : 'bad';
+      const n = r.natural || {}, a = r.also || {};
+      j.innerHTML = `<b class="verdict ${cls}">${esc(r.verdict === 'great' ? 'Great!' : r.verdict === 'good' ? 'Good' : 'Try again')}</b> ${esc(r.feedback || '')}
+        ${n.t ? `<p class="small mute" style="margin-bottom:0">A native would say:</p><div class="row">${sayBtn(String(n.t), lang)}<span class="big" lang="${lang}" style="font-size:26px">${esc(n.t)}</span></div><div class="tr">${esc(n.tr || '')}</div><div>${esc(n.en || '')}</div>` : ''}
+        ${a.t ? `<p class="small mute" style="margin-bottom:0">Also common:</p><div class="row">${sayBtn(String(a.t), lang)}<span lang="${lang}" style="font-size:20px">${esc(a.t)}</span><span class="tr">${esc(a.tr || '')}</span></div>` : ''}
+        <p class="small mute">Corrections by Claude. Ask family if something sounds off.</p>`;
+    } catch (e) {
+      j.textContent = e && e.code === 'rate_limited' ? 'Claude is busy right now. Try again in a minute.' : 'Could not check right now.';
+    }
+    j.hidden = false; cb.disabled = false; cb.textContent = 'Check again';
+  };
+  document.getElementById('check').onclick = check;
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); check(); } });
+}
+let sp = {lang: null, ch: null, loading: false};
+function renderSpeak() {
+  const lang = sp.lang || override || todayLang().lang;
+  document.body.dataset.lang = lang;
+  SAY.length = 0;
+  const tabs = `<h1>Make your own sentences</h1><p>Claude gives you a situation built from phrases you've learned. You say or type your own sentence, then see how a native would put it.</p>
+    <div class="tabs" role="group" aria-label="Language">${['hi', 'gu'].map(l => `<button data-l="${l}" aria-pressed="${l === lang}">${LANG[l].name}</button>`).join('')}</div>`;
+  if (!ai.s) { app.innerHTML = tabs + '<p class="banner">This needs Claude, which is only available when you open Rozana on claude.ai while signed in.</p>'; }
+  else if (!sp.ch || sp.ch.lang !== lang) {
+    app.innerHTML = tabs + '<p class="mute">Setting up a situation…</p>';
+    if (!sp.loading) {
+      sp.loading = true;
+      makeChallenge(lang).then(ch => { sp.ch = {...ch, lang}; }).catch(() => { sp.err = true; })
+        .finally(() => { sp.loading = false; if (route() === 'speak') { if (sp.err) { sp.err = false; app.innerHTML = tabs + '<p class="banner">Claude could not set one up just now. Reload to try again.</p>'; bindTabs(); } else renderSpeak(); } });
+    }
+  } else {
+    app.innerHTML = tabs + `<section class="stage" style="min-height:0">${challengeHTML(lang, sp.ch, 'New situation')}</section>`;
+    bindChallenge(lang, sp.ch, () => { sp.ch = null; renderSpeak(); });
+  }
+  function bindTabs() { app.querySelectorAll('[data-l]').forEach(b => b.onclick = () => { sp.lang = b.dataset.l; sp.ch = null; renderSpeak(); }); }
+  bindTabs();
+}
+
+// ---------- writing pad ----------
+function makePad(el, lang, guideText) {
+  el.innerHTML = '<canvas class="g"></canvas><canvas class="d"></canvas>';
+  const g = el.querySelector('.g'), d = el.querySelector('.d');
+  let strokes = [], cur = null, showGuide = false, W2 = 0, H2 = 0;
+  const font = lang === 'gu' ? '"Mukta Vaani"' : '"Mukta"';
+  function size() {
+    const r = el.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+    W2 = r.width; H2 = r.height;
+    for (const c of [g, d]) { c.width = Math.round(W2 * dpr); c.height = Math.round(H2 * dpr); c.getContext('2d').setTransform(dpr, 0, 0, dpr, 0, 0); }
+    drawGuide(); redraw();
+  }
+  function drawGuide() {
+    const ctx = g.getContext('2d'); ctx.clearRect(0, 0, W2, H2);
+    if (!showGuide || !guideText) return;
+    let fs = H2 * 0.66;
+    ctx.font = `600 ${fs}px ${font}`;
+    while (ctx.measureText(guideText).width > W2 * 0.88 && fs > 20) { fs *= 0.92; ctx.font = `600 ${fs}px ${font}`; }
+    ctx.fillStyle = 'rgba(29,25,21,.14)'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(guideText, W2 / 2, H2 * 0.52);
+  }
+  const lw = () => Math.max(3, H2 * 0.032);
+  function seg(ctx, s) {
+    ctx.lineWidth = lw(); ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#1d1915';
+    ctx.beginPath(); ctx.moveTo(s[0][0], s[0][1]);
+    for (const p of s) ctx.lineTo(p[0], p[1]);
+    if (s.length === 1) ctx.lineTo(s[0][0] + 0.1, s[0][1]);
+    ctx.stroke();
+  }
+  function redraw() { const ctx = d.getContext('2d'); ctx.clearRect(0, 0, W2, H2); for (const s of strokes) seg(ctx, s); }
+  const pt = e => { const r = d.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  d.addEventListener('pointerdown', e => { e.preventDefault(); d.setPointerCapture(e.pointerId); cur = [pt(e)]; strokes.push(cur); redraw(); });
+  d.addEventListener('pointermove', e => { if (!cur) return; e.preventDefault(); cur.push(pt(e)); const ctx = d.getContext('2d'); seg(ctx, cur.slice(-2)); });
+  const end = () => { cur = null; };
+  d.addEventListener('pointerup', end); d.addEventListener('pointercancel', end);
+  const padRO = new ResizeObserver(size); padRO.observe(el);
+  if (document.fonts && guideText) document.fonts.load(`600 40px ${font}`, guideText).then(drawGuide).catch(() => {});
+  return {
+    clear() { strokes = []; redraw(); }, undo() { strokes.pop(); redraw(); },
+    guide(on) { showGuide = on; drawGuide(); }, guideOn: () => showGuide,
+    empty: () => !strokes.length,
+    blob() {
+      const c = document.createElement('canvas'); c.width = d.width; c.height = d.height;
+      const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(d, 0, 0);
+      return new Promise(r => c.toBlob(r, 'image/png'));
+    },
+    stop() { padRO.disconnect(); }
+  };
+}
+function padBlock(item, {guide = false} = {}) {
+  return `<div class="pad" id="pad"></div>
+  <div class="pad-tools">
+    <button class="btn ghost" id="padUndo">Undo</button>
+    <button class="btn ghost" id="padClear">Clear</button>
+    <button class="btn ghost" id="padGuide" aria-pressed="${guide}">${guide ? 'Hide guide' : 'Show guide'}</button>
+    ${ai.s && ai.img ? '<button class="btn ghost" id="padAI">Check with Claude</button>' : ''}
+  </div>
+  <div class="ai" id="padOut" hidden></div>`;
+}
+let activePad = null;
+function bindPad(item, guide) {
+  if (activePad) activePad.stop();
+  const pad = activePad = makePad(document.getElementById('pad'), item.lang, item.t);
+  pad.guide(guide);
+  document.getElementById('padUndo').onclick = () => pad.undo();
+  document.getElementById('padClear').onclick = () => pad.clear();
+  const gb = document.getElementById('padGuide');
+  gb.onclick = () => { const on = !pad.guideOn(); pad.guide(on); gb.textContent = on ? 'Hide guide' : 'Show guide'; gb.setAttribute('aria-pressed', on); };
+  const ab = document.getElementById('padAI');
+  if (ab) ab.onclick = () => checkWriting(item, pad, document.getElementById('padOut'), ab);
+  return pad;
+}
+
+// ---------- family feedback, shown to the learner ----------
+function famHTML(id) {
+  const r = S.reviews[id];
+  if (!r || !r.verdict) return '';
+  const it = ITEMS[id];
+  if (r.verdict === 'ok') return '<span class="pill">Family-checked ✓</span>';
+  return `<div class="fam"><b>Family says:</b> ${r.verdict === 'wrong' ? 'people don\'t say it like this.' : 'this sounds a bit off.'}
+    ${r.better ? `<div class="row" style="margin-top:6px">${sayBtn(String(r.better), it ? it.lang : 'hi')}<span class="big" style="font-size:26px">${esc(r.better)}</span></div>` : ''}
+    ${r.note ? `<div class="small">${esc(r.note)}</div>` : ''}</div>`;
+}
+const regTag = r => r ? `<span class="tag ${esc(r)}">${esc(r)}</span>` : '';
+
+// ---------- session ----------
+let run = null;
+function todayLang() {
+  const t = dayKey();
+  const done = S.profile.days.filter(x => x.d === t);
+  if (done.length) return {lang: done[done.length - 1].l, done: true};
+  const last = S.profile.lastLang;
+  return {lang: last ? other(last) : 'hi', done: false};
+}
+let override = null;
+function dueIds(lang, cutoff, limit) {
+  return Object.entries(S.cards)
+    .filter(([id, c]) => ITEMS[id] && ITEMS[id].lang === lang && c.due <= cutoff)
+    .sort((a, b) => a[1].due - b[1].due).slice(0, limit).map(([id]) => id);
+}
+function reviewStep(id) {
+  const it = ITEMS[id], c = S.cards[id] || {reps: 0};
+  if (it.kind === 'write') return {type: 'write', id, grade: true};
+  if (it.kind === 'letter') return c.reps % 2 === 1 ? {type: 'write', id, grade: true} : {type: 'recall', id, mode: 'letter'};
+  const r = c.reps || 0;
+  // Once a phrase is familiar, reviews switch to fresh Claude-made sentences and to producing it yourself.
+  if (r >= 3 && ai.s) return {type: 'recall', id, mode: ['variation', 'produce', 'listen', 'variation'][r % 4]};
+  return {type: 'recall', id, mode: ['recognize', 'listen', 'produce'][r % 3]};
+}
+function nextUnitChunk(lang, steps, n) {
+  const units = C[lang].units;
+  const p = {...S.profile.pos[lang]};
+  while (p.u < units.length && p.c === 0 && S.profile.known.includes(units[p.u].id)) p.u++;
+  if (p.u >= units.length) return null;
+  const u = units[p.u];
+  if (p.c === 0) { steps.push({type: 'dialogue', unit: u.id}); if (u.notes && u.notes.length) steps.push({type: 'notes', unit: u.id}); }
+  const chunk = u.cards.slice(p.c, p.c + n);
+  const fresh = chunk.filter(c => !S.cards[c.id]);
+  fresh.forEach(c => steps.push({type: 'learn', id: c.id}));
+  fresh.forEach(c => steps.push({type: 'recall', id: c.id, mode: 'recognize', first: true}));
+  const nc = p.c + n;
+  return nc >= u.cards.length ? {u: p.u + 1, c: 0} : {u: p.u, c: nc};
+}
+function buildSession(lang) {
+  const now = Date.now(), steps = [], adv = {};
+  const rev = dueIds(lang, now + DAY, 15);
+  const od = dueIds(other(lang), now, 4);
+  for (const id of [...rev, ...od]) steps.push(reviewStep(id));
+  const inSession = new Set(steps.map(s => s.id));
+  if (lang === 'hi') {
+    adv.pos = nextUnitChunk('hi', steps, 4);
+    let k = S.profile.writeNext, added = 0;
+    while (k < C.hi.writing.length && added < 2) { const id = 'hi-w' + k; if (!S.cards[id]) { steps.push({type: 'write', id, grade: true, fresh: true}); added++; } k++; }
+    adv.writeNext = k;
+  } else {
+    const L = S.profile.script;
+    if (L < C.gu.script.length) {
+      const lesson = C.gu.script[L];
+      steps.push({type: 'letters', lesson: L});
+      for (const it of shuffle(lesson.items)) if (!S.cards[it.id]) steps.push({type: 'quiz', id: it.id});
+      for (const it of lesson.items.slice(0, 2)) steps.push({type: 'write', id: it.id, grade: false, fresh: true});
+      adv.script = L + 1;
+    }
+    adv.pos = nextUnitChunk('gu', steps, L < C.gu.script.length ? 3 : 4);
+  }
+  if (ai.s && learnedPhrases(lang).length >= 6) steps.push({type: 'build'});
+  const known = Object.keys(S.cards).filter(id => ITEMS[id] && ITEMS[id].lang === lang && ITEMS[id].kind === 'phrase' && !inSession.has(id));
+  for (const id of shuffle(known).slice(0, 2)) steps.push({type: 'listen', id});
+  steps.push({type: 'done'});
+  return {lang, steps, i: 0, adv, stats: {rev: rev.length + od.length, nw: 0, start: Date.now()}, again: []};
+}
+function startSession(lang) {
+  if (!S.profile.placed[lang]) { startPlacement(lang); return; }
+  run = buildSession(lang);
+  location.hash = 'session';
+  render();
+}
+function finishSession() {
+  const p = S.profile, a = run.adv;
+  if (a.pos) p.pos[run.lang] = a.pos;
+  if (a.writeNext != null) p.writeNext = a.writeNext;
+  if (a.script != null) p.script = Math.max(p.script, a.script);
+  const t = dayKey();
+  if (!p.days.some(x => x.d === t && x.l === run.lang)) p.days.push({d: t, l: run.lang});
+  p.days = p.days.slice(-180);
+  p.lastLang = run.lang;
+  p.sessions[run.lang] = (p.sessions[run.lang] || 0) + 1;
+  store.saveProfile();
+}
+function next() { dict.stop(); run.i++; render(); window.scrollTo(0, 0); }
+function gradeRow(id) {
+  const now = Date.now(), c = S.cards[id];
+  const labels = [['Forgot', "Didn't know it"], ['Hard', 'Got it, with effort'], ['Got it', 'Knew it'], ['Easy', 'Too easy']];
+  return `<p class="small mute" style="margin:0">How well did you know it? This decides when you'll see it again. <button class="linkish" id="grHelp" aria-expanded="false">What do these mean?</button></p>
+  <p class="small" id="grSug" style="margin:0"></p>
+  <div class="note small" id="grInfo" hidden>Each button schedules this card's next review, and the time under it says when it comes back. <b>Forgot</b> brings it back in 10 minutes. <b>Hard</b> means you got there slowly. <b>Got it</b> means you knew it. <b>Easy</b> means it was too easy, so it goes far into the future. Each time you remember, the gap grows, so phrases you know well show up rarely and your time goes to the ones you don't. Be honest: rating too easily means you'll forget things, and rating too hard means you'll see the same cards over and over.</div>
+  <div class="grades">${labels.map(([l, t], i) => `<button data-g="${i + 1}" title="${t}">${l}<small>again in ${fmtIv(schedule(c, i + 1, now).due - now)}</small></button>`).join('')}</div>`;
+}
+function bindGrades(id, first) {
+  const hb = document.getElementById('grHelp');
+  if (hb) hb.onclick = () => { const i = document.getElementById('grInfo'); i.hidden = !i.hidden; hb.setAttribute('aria-expanded', !i.hidden); };
+  app.querySelectorAll('[data-g]').forEach(b => b.onclick = () => {
+    const g = +b.dataset.g;
+    grade(id, g);
+    if (first) run.stats.nw++;
+    if (g === 1 && !run.again.includes(id)) {
+      run.again.push(id);
+      const st = reviewStep(id);
+      run.steps.splice(Math.min(run.i + 4, run.steps.length - 1), 0, st);
+    }
+    next();
+  });
+}
+function sessionFrame(inner) {
+  const pct = Math.round(run.i / Math.max(1, run.steps.length - 1) * 100);
+  return `<div class="prog"><button id="quit" aria-label="Leave session">✕ Leave</button><div class="bar"><i style="width:${pct}%"></i></div><span class="small mute">${run.i + 1}/${run.steps.length}</span></div><section class="stage">${inner}</section>`;
+}
+function renderSession() {
+  if (!run) { location.hash = ''; return; }
+  document.body.dataset.lang = run.lang;
+  SAY.length = 0;
+  const st = run.steps[run.i];
+  const L = LANG[run.lang];
+  let html = '', bind = () => {};
+  const it = st.id ? ITEMS[st.id] : null;
+  if (st.type === 'dialogue') {
+    const u = UNITS[st.unit];
+    html = `<div class="kicker">New unit · ${esc(u.level)}</div><h1>${esc(u.title)}</h1><p class="mute">${esc(u.scene)}</p>
+      <div class="row"><button class="btn ghost" id="all">${ICON} Play whole dialogue</button><button class="btn ghost" id="tog" aria-pressed="false">Show English</button></div>
+      <p class="small mute">Listen and read first. Try to understand before you turn on the English.</p>
+      <div class="lines reveal-en" id="dl">${u.lines.map(l => `<div class="line">${sayBtn(l.t, u.lang)}<div class="who">${esc(l.who)}</div><div class="t">${esc(l.t)}</div><div class="tr">${esc(l.tr)}</div><div class="en">${esc(l.en)}</div>${famHTML(l.id)}</div>`).join('')}</div>
+      <div class="row"><button class="btn big" id="nx">Continue</button></div>`;
+    bind = () => {
+      document.getElementById('all').onclick = () => speech.sayLines(u.lines.map(l => (S.reviews[l.id] && S.reviews[l.id].better) || l.t), u.lang);
+      const tg = document.getElementById('tog');
+      tg.onclick = () => { const on = document.getElementById('dl').classList.toggle('reveal-en'); tg.textContent = on ? 'Show English' : 'Hide English'; tg.setAttribute('aria-pressed', !on); };
+      document.getElementById('nx').onclick = next;
+    };
+  } else if (st.type === 'notes') {
+    const u = UNITS[st.unit];
+    html = `<div class="kicker">How it works</div><h1>${esc(u.title)}</h1>${u.notes.map(n => `<div class="note"><h3>${esc(n[0])}</h3><p>${esc(n[1])}</p></div>`).join('')}<div class="row"><button class="btn big" id="nx">Continue</button></div>`;
+    bind = () => document.getElementById('nx').onclick = next;
+  } else if (st.type === 'learn') {
+    html = `<div class="kicker">New phrase</div>
+      <div class="row">${sayBtn(it.t, it.lang)}${regTag(it.reg)}</div>
+      <div class="big" lang="${it.lang}">${esc(it.t)}</div><div class="tr">${esc(it.tr)}</div><div class="en">${esc(it.en)}</div>
+      ${it.note ? `<div class="note">${esc(it.note)}</div>` : ''}${famHTML(it.id)}
+      <div class="row" style="margin-top:auto"><button class="btn big" id="nx">Got it</button></div>`;
+    bind = () => { document.getElementById('nx').onclick = next; autoplay(it); };
+  } else if (st.type === 'recall' && st.mode === 'letter') {
+    html = `<div class="kicker">Review</div><div class="huge gu" lang="gu">${esc(it.t)}</div><p class="mute">Which Devanagari letter is this, and how does it sound?</p>
+      <div id="back" hidden><div class="big">${esc(it.dev)} <span class="tr">${esc(it.sound)}</span></div><div class="row">${sayBtn(it.ex, 'gu')}<span class="gu" lang="gu" style="font-size:28px">${esc(it.ex)}</span><span class="tr">${esc(it.extr)}, ${esc(it.exen)}</span></div></div>
+      <div class="row" id="showRow" style="margin-top:auto"><button class="btn big" id="show">Show answer</button></div>
+      <div id="gr" hidden>${gradeRow(it.id)}</div>`;
+    bind = () => {
+      document.getElementById('show').onclick = () => { document.getElementById('back').hidden = false; document.getElementById('gr').hidden = false; document.getElementById('showRow').hidden = true; };
+      bindGrades(it.id, st.first);
+    };
+  } else if (st.type === 'recall' && st.mode === 'variation' && !st.v) {
+    html = `<div class="kicker">New sentence</div><p class="mute">Claude is making a new sentence with “${esc(it.t)}”…</p>`;
+    bind = () => {
+      const step = st;
+      makeVariation(it).then(v => { step.v = v; }).catch(() => { step.mode = 'recognize'; })
+        .finally(() => { if (run && run.steps[run.i] === step) renderSession(); });
+    };
+  } else if (st.type === 'recall') {
+    const r = renderRecall(st, it, L); html = r.html; bind = r.bind;
+  } else if (st.type === 'build') {
+    if (!st.ch) {
+      html = `<div class="kicker">Make your own sentence</div><p class="mute">Claude is setting up a situation from what you've learned…</p>`;
+      bind = () => {
+        const step = st;
+        makeChallenge(run.lang).then(ch => { step.ch = ch; }).catch(() => { step.skip = true; })
+          .finally(() => { if (run && run.steps[run.i] === step) { if (step.skip) next(); else renderSession(); } });
+      };
+    } else {
+      html = challengeHTML(run.lang, st.ch, 'Next');
+      bind = () => bindChallenge(run.lang, st.ch, next);
+    }
+  } else if (st.type === 'write') {
+    const isLetter = it.kind === 'letter';
+    const fresh = !!st.fresh;
+    const promptTxt = isLetter
+      ? (fresh ? `Trace the Gujarati letter for ${esc(it.dev)} (${esc(it.sound)}). Gujarati has no top line.` : `Write the Gujarati letter for <b>${esc(it.dev)}</b> (${esc(it.sound)}) from memory.`)
+      : (fresh ? `Copy this word. Trace over the guide, then try once without it.` : `Write this in Devanagari from memory.`);
+    html = `<div class="kicker">${fresh ? 'Writing · new' : 'Writing · review'}</div>
+      ${!isLetter ? `<div class="row">${sayBtn(it.t, it.lang)}<span class="en">${esc(it.en)}</span><span class="tr">${esc(it.tr)}</span></div>${it.focus ? `<div class="small mute">Focus: ${esc(it.focus)}</div>` : ''}` : ''}
+      <p>${promptTxt}</p>${padBlock(it, {guide: fresh})}
+      <div id="back" hidden><div class="big" lang="${it.lang}" style="font-size:64px">${esc(it.t)}</div></div>
+      <div class="row" id="showRow"><button class="btn big" id="show">${st.grade ? 'Check' : 'Done'}</button></div>
+      <div id="gr" hidden>${st.grade ? gradeRow(it.id) : ''}</div>`;
+    bind = () => {
+      bindPad(it, fresh);
+      document.getElementById('show').onclick = () => {
+        if (!st.grade) { next(); return; }
+        document.getElementById('back').hidden = false; document.getElementById('gr').hidden = false; document.getElementById('showRow').hidden = true;
+      };
+      if (st.grade) bindGrades(it.id, fresh);
+    };
+  } else if (st.type === 'letters') {
+    const lesson = C.gu.script[st.lesson];
+    html = `<div class="kicker">Gujarati script · lesson ${st.lesson + 1} of ${C.gu.script.length}</div><h1>${esc(lesson.title)}</h1><p>${esc(lesson.note)}</p>
+      <div class="letters">${lesson.items.map(x => `<button class="letter" data-ex="${esc(x.id)}"><span class="g gu" lang="gu">${esc(x.t)}</span><span class="d">= ${esc(x.dev)} <span class="mute">${esc(x.sound)}</span></span><span class="gu" lang="gu">${esc(x.ex)}</span><span class="small mute">${esc(x.extr)}, ${esc(x.exen)}</span></button>`).join('')}</div>
+      <p class="small mute">Tap a letter to hear its example word.</p>
+      <div class="row"><button class="btn big" id="nx">I've looked at them all</button></div>`;
+    bind = () => {
+      app.querySelectorAll('[data-ex]').forEach(b => b.onclick = () => speech.say(ITEMS[b.dataset.ex].ex, 'gu'));
+      document.getElementById('nx').onclick = next;
+    };
+  } else if (st.type === 'quiz') {
+    const lesson = C.gu.script[it.lesson];
+    const pool = shuffle(lesson.items.filter(x => x.id !== it.id)).slice(0, 3);
+    const opts = shuffle([it, ...pool]);
+    html = `<div class="kicker">Letter check</div><div class="huge gu" lang="gu">${esc(it.t)}</div><p class="mute">Which Devanagari letter is this?</p>
+      <div class="opts">${opts.map(o => `<button data-o="${esc(o.id)}" style="font-size:28px">${esc(o.dev)}</button>`).join('')}</div>
+      <div id="fb"></div><div class="row"><button class="btn big" id="nx" hidden>Next</button></div>`;
+    bind = () => {
+      app.querySelectorAll('[data-o]').forEach(b => b.onclick = () => {
+        const ok = b.dataset.o === it.id;
+        app.querySelectorAll('[data-o]').forEach(x => { x.disabled = true; if (x.dataset.o === it.id) x.classList.add('right'); });
+        if (!ok) b.classList.add('wrong');
+        grade(it.id, ok ? 3 : 1); run.stats.nw++;
+        document.getElementById('fb').innerHTML = `<div class="row">${sayBtn(it.ex, 'gu')}<span class="gu" lang="gu" style="font-size:28px">${esc(it.ex)}</span><span class="tr">${esc(it.sound)} · ${esc(it.extr)}, ${esc(it.exen)}</span></div>`;
+        const nx = document.getElementById('nx'); nx.hidden = false; nx.onclick = next; nx.focus();
+      });
+    };
+  } else if (st.type === 'listen') {
+    const pool = shuffle(Object.values(ITEMS).filter(x => x.lang === it.lang && x.kind === 'phrase' && x.id !== it.id && x.en !== it.en)).slice(0, 3);
+    const opts = shuffle([it, ...pool]);
+    html = `<div class="kicker">Listening</div><div>${sayBtn(it.t, it.lang, 'Play again')}</div><p class="mute">What did you hear?</p>
+      <div class="opts">${opts.map(o => `<button data-o="${esc(o.id)}">${esc(o.en)}</button>`).join('')}</div>
+      <div id="fb"></div><div class="row"><button class="btn big" id="nx" hidden>Next</button></div>`;
+    bind = () => {
+      speech.say(it.t, it.lang);
+      app.querySelectorAll('[data-o]').forEach(b => b.onclick = () => {
+        const ok = b.dataset.o === it.id;
+        app.querySelectorAll('[data-o]').forEach(x => { x.disabled = true; if (x.dataset.o === it.id) x.classList.add('right'); });
+        if (!ok) { b.classList.add('wrong'); const c = S.cards[it.id]; if (c) { S.cards[it.id] = {...c, due: Math.min(c.due, Date.now() + DAY)}; store.saveCard(it.id); } }
+        document.getElementById('fb').innerHTML = `<div class="big" lang="${it.lang}" style="font-size:30px">${esc(it.t)}</div><div class="tr">${esc(it.tr)}</div>`;
+        const nx = document.getElementById('nx'); nx.hidden = false; nx.onclick = next; nx.focus();
+      });
+    };
+  } else if (st.type === 'done') {
+    if (!run.finished) { finishSession(); run.finished = true; }
+    const mins = Math.max(1, Math.round((Date.now() - run.stats.start) / 60e3));
+    const nextL = LANG[other(run.lang)];
+    const courseDone = run.steps.length <= 2 && !run.stats.rev;
+    html = `<div class="kicker">Done for today</div><h1>शाबाश! ${run.lang === 'gu' ? '<span class="gu">સરસ!</span>' : ''}</h1>
+      <p class="en">${run.stats.rev} reviewed · ${run.stats.nw} new · about ${mins} min</p>
+      ${courseDone ? `<p>You've finished every ${L.name} unit in this version. More units are coming in the next phase.</p>` : ''}
+      <p>Tomorrow is ${nextL.name}: <span lang="${nextL.code}" class="${nextL.code}">${esc(nextL.word)}</span>.</p>
+      <div class="row"><a class="btn big" href="#">Back to today</a><a class="btn ghost" href="#course">Look through the course</a></div>`;
+    bind = () => {};
+  }
+  app.innerHTML = sessionFrame(html);
+  document.getElementById('quit').onclick = () => { run = null; location.hash = ''; };
+  bind();
+}
+function autoplay(it) { speech.say(it.t, it.lang).catch(() => {}); }
+
+// ---------- placement ----------
+let pl = null;
+function startPlacement(lang) { pl = {lang, i: -1, right: []}; location.hash = 'placement'; render(); }
+function renderPlacement() {
+  if (!pl) { location.hash = ''; return; }
+  const L = LANG[pl.lang], items = C[pl.lang].placement;
+  document.body.dataset.lang = pl.lang;
+  SAY.length = 0;
+  if (pl.i < 0) {
+    app.innerHTML = `<div class="kicker">${L.name} · first time</div><h1>Quick check so we skip what you know</h1>
+      <p>${items.length} questions, about 3 minutes. Pick "Not sure" rather than guessing: wrong guesses would skip lessons you need.</p>
+      <div class="row"><button class="btn big" id="go">Start the check</button><button class="btn ghost" id="skip">Skip, start from the beginning</button></div>`;
+    document.getElementById('go').onclick = () => { pl.i = 0; renderPlacement(); };
+    document.getElementById('skip').onclick = () => finishPlacement(true);
+    return;
+  }
+  if (pl.i >= items.length) { finishPlacement(false); return; }
+  const q = items[pl.i];
+  const isScript = /[\u0900-\u097F\u0A80-\u0AFF]/.test(q.q) && !q.q.startsWith('Which') && !q.q.startsWith('Pick');
+  app.innerHTML = `<div class="prog"><span class="small mute">Question ${pl.i + 1} of ${items.length}</span><div class="bar"><i style="width:${pl.i / items.length * 100}%"></i></div></div>
+    <section class="stage">
+    ${q.listen ? `<div>${sayBtn(q.listen, pl.lang, 'Play')}</div><p class="mute">${esc(q.q)}</p>` : isScript ? `<div class="big ${pl.lang}" lang="${pl.lang}">${esc(q.q)}</div><p class="mute">What does this mean?</p>` : `<p class="en">${esc(q.q)}</p>`}
+    <div class="opts">${q.opts.map((o, i) => `<button data-i="${i}" lang="${/[\u0900-\u097F\u0A80-\u0AFF]/.test(o) ? pl.lang : 'en'}" ${/[\u0900-\u097F]/.test(o) ? 'style="font-size:24px"' : ''}>${esc(o)}</button>`).join('')}
+    <button data-i="-1" class="mute">Not sure</button></div></section>`;
+  if (q.listen) speech.say(q.listen, pl.lang);
+  app.querySelectorAll('[data-i]').forEach(b => b.onclick = () => { if (+b.dataset.i === q.a) pl.right.push(pl.i); pl.i++; renderPlacement(); });
+}
+function finishPlacement(skipped) {
+  const lang = pl.lang, items = C[lang].placement, p = S.profile;
+  let summary = '';
+  if (!skipped) {
+    if (lang === 'hi') {
+      const units = items.filter((q, i) => q.unit && pl.right.includes(i)).map(q => q.unit);
+      p.known = [...new Set([...p.known, ...units])];
+      for (const uid of units) seedKnown(UNITS[uid].cards.map(c => c.id));
+      const lvl = pl.right.length;
+      summary = `${lvl} of ${items.length} right. ${units.length ? `You already know ${units.length} unit${units.length > 1 ? 's' : ''}: ${units.map(u => UNITS[u].title).join('; ')}. Those phrases go into review instead of new lessons.` : 'We\'ll start at unit 1. It moves quickly.'}`;
+    } else {
+      const reading = items.map((q, i) => q.reading && pl.right.includes(i)).filter(Boolean).length;
+      const lessons = reading >= 6 ? 6 : reading >= 4 ? 3 : 0;
+      for (let l = 0; l < lessons; l++) seedKnown(C.gu.script[l].items.map(x => x.id));
+      p.script = Math.max(p.script, lessons);
+      summary = lessons ? `You can already read a fair bit of Gujarati script, so the script course starts at lesson ${lessons + 1}.` : 'The script course starts from the first letters. You already read Devanagari, so it moves fast.';
+    }
+  } else summary = 'Starting from the beginning.';
+  p.placed[lang] = true;
+  store.saveProfile();
+  pl = null;
+  app.innerHTML = `<div class="kicker">${LANG[lang].name}</div><h1>You're set up</h1><p class="en">${esc(summary)}</p><div class="row"><button class="btn big" id="go">Start today's session</button></div>`;
+  document.getElementById('go').onclick = () => startSession(lang);
+}
+
+// ---------- home ----------
+function stats(lang) {
+  const now = Date.now();
+  const ids = Object.keys(S.cards).filter(id => ITEMS[id] && ITEMS[id].lang === lang);
+  const due = ids.filter(id => S.cards[id].due <= now + DAY).length;
+  const units = C[lang].units;
+  const p = S.profile.pos[lang];
+  const done = units.filter((u, i) => i < p.u || S.profile.known.includes(u.id)).length;
+  return {learned: ids.length, due, done, total: units.length};
+}
+function renderHome() {
+  const tl = todayLang();
+  const lang = override || tl.lang;
+  document.body.dataset.lang = lang;
+  const L = LANG[lang];
+  const st = stats(lang), sg = stats(other(lang));
+  const last28 = [];
+  for (let i = 27; i >= 0; i--) { const d = dayKey(new Date(Date.now() - i * DAY)); const e = S.profile.days.filter(x => x.d === d); last28.push(e.length ? e[e.length - 1].l : ''); }
+  const est = Math.min(10, Math.max(5, Math.round(st.due * 0.25 + 4)));
+  const banner = S.mode === 'sync' ? '' : S.mode === 'offline'
+    ? '<div class="banner">Couldn\'t reach sync just now. Progress is being saved on this device only. Reload later to sync.</div>'
+    : '<div class="banner">You\'re not signed in, so progress is saved on this device only. Open Rozana from claude.ai while signed in to sync your phone and laptop.</div>';
+  const doneToday = tl.done && !override;
+  app.innerHTML = `${banner}
+  <section class="today">
+    <div>
+      <div class="small" style="opacity:.85">${doneToday ? 'Done for today' : 'Today'}</div>
+      <h1 style="color:inherit">${L.name}${doneToday ? ' ✓' : ''}</h1>
+      <p>${doneToday ? `Nice work. Tomorrow is ${LANG[other(lang)].name}. You can do an extra round if you like.` : `About ${est} minutes · ${st.due} to review${S.profile.placed[lang] ? '' : ' · starts with a 3-minute check'}`}</p>
+      <div class="row"><button class="btn big" id="start">${doneToday ? 'Extra round' : 'Start'}</button>
+      <button class="btn ghost" id="swap">Do ${LANG[other(lang)].name} instead</button></div>
+    </div>
+    <div class="word ${lang}" lang="${lang}" aria-hidden="true">${esc(L.word)}</div>
+  </section>
+  <div class="grid2">
+    ${['hi', 'gu'].map(l => { const s = l === lang ? st : sg; const extra = l === 'gu' ? `<p class="small">Script: lesson ${Math.min(S.profile.script, C.gu.script.length)} of ${C.gu.script.length} done</p><div class="bar gu"><i style="width:${S.profile.script / C.gu.script.length * 100}%"></i></div>` : `<p class="small">Writing drills: ${Math.min(S.profile.writeNext, C.hi.writing.length)} of ${C.hi.writing.length}</p><div class="bar hi"><i style="width:${S.profile.writeNext / C.hi.writing.length * 100}%"></i></div>`;
+      return `<div class="panel"><h3 style="margin-top:0">${LANG[l].name} <span class="${l} mute" lang="${l}">${esc(LANG[l].word)}</span></h3>
+      <p class="small">Units: ${s.done} of ${s.total} · ${s.learned} cards learned · ${s.due} due</p><div class="bar ${l}"><i style="width:${s.done / s.total * 100}%"></i></div>${extra}</div>`; }).join('')}
+    <div class="panel"><h3 style="margin-top:0">Last four weeks</h3><div class="log">${last28.map((l, i) => `<span class="${l}" title="${l ? LANG[l].name : 'no practice'}"></span>`).join('')}</div>
+      <p class="small mute" style="margin-top:8px"><span style="color:var(--hi)">■</span> Hindi <span style="color:var(--gu)">■</span> Gujarati</p></div>
+  </div>
+  <h2>Also</h2>
+  <div class="row"><a class="btn ghost" href="#speak">Make your own sentences</a><a class="btn ghost" href="#write">Free writing practice</a><a class="btn ghost" href="#family">Ask family to check lessons</a><a class="btn ghost" href="#course">Browse all units</a></div>`;
+  document.getElementById('start').onclick = () => { override = null; startSession(lang); };
+  document.getElementById('swap').onclick = () => { override = other(lang); renderHome(); };
+}
+
+// ---------- course ----------
+let courseLang = null;
+function renderCourse() {
+  const lang = courseLang || (override || todayLang().lang);
+  document.body.dataset.lang = lang;
+  SAY.length = 0;
+  const p = S.profile.pos[lang];
+  const tabs = `<div class="tabs" role="group" aria-label="Language">${['hi', 'gu'].map(l => `<button data-l="${l}" aria-pressed="${l === lang}">${LANG[l].name}</button>`).join('')}</div>`;
+  const unitHTML = (u, i) => {
+    const known = S.profile.known.includes(u.id), done = i < p.u, now = i === p.u;
+    const st = known ? '<span class="st done">Already knew</span>' : done ? '<span class="st done">Done</span>' : now ? '<span class="st now">Up next</span>' : '<span class="st">Later</span>';
+    return `<details class="unit"><summary><span class="pill">${esc(u.level)}</span><b>${i + 1}. ${esc(u.title)}</b>${st}</summary><div class="body">
+      <p class="mute">${esc(u.scene)}</p>
+      <div class="lines">${u.lines.map(l => `<div class="line">${sayBtn(l.t, lang)}<div class="who">${esc(l.who)}</div><div class="t" lang="${lang}">${esc(l.t)}</div><div class="tr">${esc(l.tr)}</div><div class="en">${esc(l.en)}</div>${famHTML(l.id)}</div>`).join('')}</div>
+      ${u.notes.map(n => `<div class="note" style="margin-top:10px"><b>${esc(n[0])}.</b> ${esc(n[1])}</div>`).join('')}
+      <h3>Phrases</h3><div class="lines">${u.cards.map(c => `<div class="line">${sayBtn(c.t, lang)}<div class="t" lang="${lang}">${esc(c.t)} ${regTag(c.reg)}</div><div class="tr">${esc(c.tr)}</div><div class="en">${esc(c.en)}${c.note ? ` <span class="small mute">· ${esc(c.note)}</span>` : ''}</div>${famHTML(c.id)}</div>`).join('')}</div>
+    </div></details>`;
+  };
+  const script = lang === 'gu' ? `<h2>Script</h2><div class="units">${C.gu.script.map((L, i) => `<details class="unit"><summary><b>${i + 1}. ${esc(L.title)}</b>${i < S.profile.script ? '<span class="st done">Done</span>' : i === S.profile.script ? '<span class="st now">Up next</span>' : '<span class="st">Later</span>'}</summary><div class="body"><p>${esc(L.note)}</p><div class="letters">${L.items.map(x => `<button class="letter" data-ex="${esc(x.id)}"><span class="g gu" lang="gu">${esc(x.t)}</span><span class="d">= ${esc(x.dev)} <span class="mute">${esc(x.sound)}</span></span><span class="gu" lang="gu">${esc(x.ex)}</span><span class="small mute">${esc(x.extr)}, ${esc(x.exen)}</span></button>`).join('')}</div></div></details>`).join('')}</div><h2>Speaking units</h2>` : '<h2>Units</h2>';
+  app.innerHTML = `<h1>Course</h1>${tabs}${script}<div class="units">${C[lang].units.map(unitHTML).join('')}</div>
+    <p class="small mute" style="margin-top:20px">This is the Phase 1 course: ${C.hi.units.length} Hindi units (A2 to B1), ${C.hi.writing.length} Hindi writing drills, ${C.gu.script.length} Gujarati script lessons and ${C.gu.units.length} Gujarati speaking units. Later phases add more units, up to advanced.</p>`;
+  app.querySelectorAll('[data-l]').forEach(b => b.onclick = () => { courseLang = b.dataset.l; renderCourse(); });
+  app.querySelectorAll('[data-ex]').forEach(b => b.onclick = () => speech.say(ITEMS[b.dataset.ex].ex, 'gu'));
+}
+
+// ---------- free writing ----------
+let wr = {lang: 'hi', id: null};
+function renderWrite() {
+  const lang = wr.lang;
+  document.body.dataset.lang = lang;
+  SAY.length = 0;
+  const pool = lang === 'hi' ? Object.values(ITEMS).filter(x => x.kind === 'write') : Object.values(ITEMS).filter(x => x.kind === 'letter');
+  if (!wr.id || !ITEMS[wr.id] || ITEMS[wr.id].lang !== lang) wr.id = pool[0].id;
+  const it = ITEMS[wr.id];
+  const opts = pool.map(x => `<option value="${esc(x.id)}" ${x.id === it.id ? 'selected' : ''}>${esc(x.t)}  ${esc(x.kind === 'letter' ? '= ' + x.dev : x.en)}</option>`).join('');
+  app.innerHTML = `<h1>Writing practice</h1>
+    <div class="tabs" role="group" aria-label="Language">${['hi', 'gu'].map(l => `<button data-l="${l}" aria-pressed="${l === lang}">${l === 'hi' ? 'Hindi words' : 'Gujarati letters'}</button>`).join('')}</div>
+    <div class="row"><label for="pick" style="flex:none">Practise</label><select id="pick" style="max-width:360px">${opts}</select><button class="btn ghost" id="rand">Random</button></div>
+    <div class="row" style="margin:12px 0">${sayBtn(it.kind === 'letter' ? it.ex : it.t, lang)}<span class="big ${lang}" lang="${lang}" style="font-size:40px">${esc(it.t)}</span><span class="tr">${esc(it.kind === 'letter' ? it.dev + ' · ' + it.sound : it.tr + ' · ' + it.en)}</span></div>
+    ${it.focus ? `<p class="small mute">Focus: ${esc(it.focus)}</p>` : ''}
+    ${padBlock(it, {guide: true})}
+    <p class="small mute">Trace with the guide, then hide it and write from memory.${ai.s && ai.img ? ' "Check with Claude" looks at your writing and points out what to fix.' : ''}</p>`;
+  bindPad(it, true);
+  app.querySelectorAll('[data-l]').forEach(b => b.onclick = () => { wr = {lang: b.dataset.l, id: null}; renderWrite(); });
+  document.getElementById('pick').onchange = e => { wr.id = e.target.value; renderWrite(); };
+  document.getElementById('rand').onclick = () => { wr.id = pool[Math.floor(Math.random() * pool.length)].id; renderWrite(); };
+}
+
+// ---------- family review ----------
+let fam = {lang: 'hi', unit: 'hi-u1', onlyNew: false};
+function refreshFamilyBadges() {
+  for (const el of app.querySelectorAll('.rv[data-id]')) {
+    const r = S.reviews[el.dataset.id];
+    const b = el.querySelector('.saved');
+    if (b) b.textContent = r && r.verdict ? 'Saved: ' + ({ok: 'natural', awkward: 'a bit off', wrong: 'not how people say it'}[r.verdict] || '') : '';
+  }
+}
+function famText() {
+  return Object.entries(S.reviews).filter(([id, r]) => ITEMS[id] && r.verdict).map(([id, r]) => {
+    const it = ITEMS[id];
+    return `${it.t} (${it.en}): ${r.verdict}${r.better ? ' → ' + r.better : ''}${r.note ? ' · ' + r.note : ''}`;
+  }).join('\n');
+}
+function renderFamily() {
+  const lang = fam.lang;
+  document.body.dataset.lang = lang;
+  SAY.length = 0;
+  const units = C[lang].units;
+  if (!UNITS[fam.unit] || UNITS[fam.unit].lang !== lang) fam.unit = units[0].id;
+  const u = UNITS[fam.unit];
+  let items = [...u.lines, ...u.cards];
+  if (fam.onlyNew) items = items.filter(x => !(S.reviews[x.id] && S.reviews[x.id].verdict));
+  const reviewed = Object.keys(S.reviews).filter(id => ITEMS[id] && ITEMS[id].lang === lang && S.reviews[id].verdict).length;
+  const total = units.reduce((n, u) => n + u.lines.length + u.cards.length, 0);
+  app.innerHTML = `<h1>Family review</h1>
+    <p class="en">For a native speaker: please read or listen to each line and say whether it sounds like something people really say.</p>
+    <p class="small mute">If a line sounds off, type how you would say it. Your version replaces it in the lessons. ${store.db ? '' : 'Feedback is kept on this device; use Copy to send it.'}</p>
+    <div class="tabs" role="group" aria-label="Language">${['hi', 'gu'].map(l => `<button data-l="${l}" aria-pressed="${l === lang}">${LANG[l].name}</button>`).join('')}</div>
+    <div class="row"><select id="unit" style="max-width:420px" aria-label="Unit">${units.map((x, i) => `<option value="${x.id}" ${x.id === u.id ? 'selected' : ''}>${i + 1}. ${esc(x.title)}</option>`).join('')}</select>
+    <label class="row" style="font-weight:400"><input type="checkbox" id="onlyNew" ${fam.onlyNew ? 'checked' : ''} style="width:22px;height:22px"> Only lines not checked yet</label></div>
+    <p class="small mute">${reviewed} of ${total} ${LANG[lang].name} lines checked so far.</p>
+    <div class="units">${items.map(x => { const r = S.reviews[x.id] || {};
+      return `<div class="rv" data-id="${esc(x.id)}">
+        <div class="row">${sayBtn(x.t, lang)}<span class="big ${lang}" lang="${lang}" style="font-size:28px">${esc(x.t)}</span>${x.reg ? regTag(x.reg) : ''}</div>
+        <div class="tr">${esc(x.tr)}</div><div>${x.who ? `<b>${esc(x.who)}:</b> ` : ''}${esc(x.en)}</div>
+        <div class="verdicts">${[['ok', 'Natural'], ['awkward', 'A bit off'], ['wrong', 'Nobody says this']].map(([v, l]) => `<button data-v="${v}" aria-pressed="${r.verdict === v}">${l}</button>`).join('')}</div>
+        <label for="b-${esc(x.id)}">How would you say it? (optional)</label><input type="text" id="b-${esc(x.id)}" class="better ${lang}" lang="${lang}" value="${esc(r.better || '')}" placeholder="Type in ${LANG[lang].name} script or English letters">
+        <label for="n-${esc(x.id)}">Note (optional)</label><input type="text" id="n-${esc(x.id)}" class="nt" value="${esc(r.note || '')}" placeholder="e.g. only old people say this, too formal, we say … in our family">
+        <div class="row"><button class="btn" data-save>Save</button><span class="saved small mute"></span></div></div>`; }).join('') || '<p>Everything in this unit has been checked. Thank you!</p>'}</div>
+    <h2>Send feedback another way</h2><p class="small mute">If saving doesn't work for you, copy everything and send it in a message.</p>
+    <button class="btn ghost" id="copy">Copy all feedback</button>`;
+  refreshFamilyBadges();
+  app.querySelectorAll('[data-l]').forEach(b => b.onclick = () => { fam.lang = b.dataset.l; renderFamily(); });
+  document.getElementById('unit').onchange = e => { fam.unit = e.target.value; renderFamily(); };
+  document.getElementById('onlyNew').onchange = e => { fam.onlyNew = e.target.checked; renderFamily(); };
+  app.querySelectorAll('.rv').forEach(el => {
+    el.querySelectorAll('[data-v]').forEach(b => b.onclick = () => el.querySelectorAll('[data-v]').forEach(x => x.setAttribute('aria-pressed', x === b)));
+    el.querySelector('[data-save]').onclick = async e => {
+      const v = el.querySelector('[data-v][aria-pressed=true]');
+      if (!v) { toast('Pick Natural, A bit off, or Nobody says this.'); return; }
+      const btn = e.currentTarget; btn.disabled = true;
+      const r = {verdict: v.dataset.v, better: el.querySelector('.better').value.trim().slice(0, 300), note: el.querySelector('.nt').value.trim().slice(0, 500), at: Date.now()};
+      const ok = await store.saveReview(el.dataset.id, r);
+      btn.disabled = false;
+      if (ok) refreshFamilyBadges();
+    };
+  });
+  document.getElementById('copy').onclick = async () => {
+    const t = famText();
+    if (!t) { toast('No feedback yet.'); return; }
+    try { await navigator.clipboard.writeText(t); toast('Copied.'); } catch { toast('Copy was blocked by the browser.'); }
+  };
+}
+
+// ---------- settings ----------
+let resetArm = false;
+function renderSettings() {
+  document.body.dataset.lang = override || todayLang().lang;
+  SAY.length = 0;
+  const p = S.profile;
+  app.innerHTML = `<h1>Settings</h1>
+    <div class="panel" style="display:grid;gap:14px">
+      <div><label for="rate">Speech speed: <span id="rv">${p.rate.toFixed(2)}</span>×</label><input type="range" id="rate" min="0.7" max="1.2" step="0.05" value="${p.rate}" style="width:100%;max-width:360px;display:block"></div>
+      <div><label for="eng">Voice</label><select id="eng" style="max-width:360px;display:block">
+        <option value="claude" ${p.engine === 'claude' ? 'selected' : ''}>Claude voice${speech.t ? '' : ' (not available here)'}</option>
+        <option value="device" ${p.engine === 'device' ? 'selected' : ''}>This device's voice</option></select>
+        <p class="small mute">If one voice sounds unnatural, especially in Gujarati, try the other.</p>
+        <div class="row">${sayBtn('क्या हाल है? सब बढ़िया?', 'hi', 'Test Hindi')}${sayBtn('કેમ છો? મજામાં?', 'gu', 'Test Gujarati')}</div></div>
+      <div><b>Sync</b><p class="small">${S.mode === 'sync' ? 'On. Your progress follows you between phone and laptop.' : S.mode === 'offline' ? 'Could not reach sync this time. Progress is on this device only until you reload.' : 'Off: not signed in. Progress is on this device only.'}</p></div>
+      <div><b>Placement</b><p class="small">Hindi: ${p.placed.hi ? 'done' : 'not yet'} · Gujarati: ${p.placed.gu ? 'done' : 'not yet'}</p>
+        <div class="row"><button class="btn ghost" data-pl="hi">Retake Hindi check</button><button class="btn ghost" data-pl="gu">Retake Gujarati check</button></div></div>
+      <div><b>Reset</b><p class="small">Clears every card and all progress. Family feedback stays.</p><button class="btn ghost" id="reset">${resetArm ? 'Tap again to erase everything' : 'Reset my progress'}</button></div>
+    </div>`;
+  const rate = document.getElementById('rate');
+  rate.oninput = () => { document.getElementById('rv').textContent = (+rate.value).toFixed(2); };
+  rate.onchange = () => { p.rate = +rate.value; store.saveProfile(); };
+  document.getElementById('eng').onchange = e => { p.engine = e.target.value; store.saveProfile(); };
+  app.querySelectorAll('[data-pl]').forEach(b => b.onclick = () => startPlacement(b.dataset.pl));
+  document.getElementById('reset').onclick = async () => {
+    if (!resetArm) { resetArm = true; renderSettings(); setTimeout(() => { resetArm = false; if (route() === 'settings') renderSettings(); }, 5000); return; }
+    resetArm = false;
+    const ids = Object.keys(S.cards);
+    S.cards = {}; S.profile = {...defProfile(), rate: p.rate, engine: p.engine};
+    if (S.mode === 'sync') { for (const id of ids) { try { await store.col.doc('c_' + id).delete(); } catch {} } }
+    store.saveProfile(); store.saveLocal();
+    toast('Progress reset.'); location.hash = '';
+  };
+}
+
+// ---------- router ----------
+const route = () => location.hash.replace(/^#/, '');
+function render() {
+  const r = route();
+  for (const a of document.querySelectorAll('header nav a')) {
+    const navR = ['session', 'placement'].includes(r) ? '' : r;
+    if (a.dataset.r === navR) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  }
+  if (activePad && r !== 'session' && r !== 'write') { activePad.stop(); activePad = null; }
+  dict.stop();
+  if (r === 'session') return run ? renderSession() : (location.hash = '');
+  if (r === 'placement') return pl ? renderPlacement() : (location.hash = '');
+  if (r === 'course') return renderCourse();
+  if (r === 'write') return renderWrite();
+  if (r === 'speak') return renderSpeak();
+  if (r === 'family') return renderFamily();
+  if (r === 'settings') return renderSettings();
+  renderHome();
+}
+addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
+
+async function start(saved) {
+  buildRegistry();
+  await Promise.all([store.init(), speech.init(), ai.init(), dict.init()]);
+  if (saved && saved.run) run = saved.run;
+  if (saved && saved.pl) pl = saved.pl;
+  const h = window.claude && window.claude.hot;
+  if (h) h.snapshot(() => ({run, pl}));
+  render();
+}
+const hot = window.claude && window.claude.hot;
+if (hot && hot.ready) hot.ready(start); else start((hot && hot.data) || {});
+}

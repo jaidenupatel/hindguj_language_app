@@ -1,0 +1,8 @@
+# Instructions for Claude
+
+Read `PROJECT.md` before doing anything: it describes the learner's goals, how the app works, the content, the roadmap and open questions.
+
+- Plain HTML/JS, no build step. Content lives in `content.js`; logic in `app.js`; styles in `index.html`.
+- Taught language must be natural and spoken, not textbook-formal. Label registers.
+- Push straight to `main`. Then update the live claude.ai artifact (slug in `PROJECT.md`) with `publish_files`.
+- Keep `PROJECT.md` up to date when features or plans change.

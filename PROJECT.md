@@ -1,0 +1,101 @@
+# Rozana: project notes
+
+Read this first in any new session working on Rozana.
+
+## The learner and the goals
+- Learning **Hindi** and **Gujarati** toward fluency: speaking, listening, reading and writing.
+- Hindi: reads Devanagari, speaks basics and knows cricket vocabulary. Needs depth: grammar, natural phrasing and nuance.
+- Gujarati: understands basics by ear, can't read the script yet.
+- **Natural, spoken language** that people actually use (registers, Hinglish, filler words, regional usage), not formal textbook language.
+- **5–10 minutes a day**, alternating languages day by day.
+- Not much interest in game elements (streaks, points).
+- Wants to **form their own sentences**, not repeat the same fixed phrases.
+- Uses it on **phone and laptop**. Claude writes all the code.
+- A **native-speaker family member** can review content.
+- Open to outside APIs and platforms in later versions.
+
+## How the current version works
+A claude.ai artifact app (no build step). Files:
+- `index.html`: shell and all CSS.
+- `content.js`: all course content (`window.BH`). Phrase rows are `[script, romanization, English, register, note]`.
+- `app.js`: everything else, in plain script.
+
+The code lives in the GitHub repo `jaidenupatel/hindguj_language_app` (branch `main`, no PRs needed). The live app is a claude.ai artifact with slug `8daa8e8c-ce60-4d5c-aaef-ca0a1e7ef2e4`. After changing code, commit and push, then update the artifact with `publish_files` (index.html, app.js, content.js, PROJECT.md). It's published from these files with `publish_files`, and its capabilities are db, user, sample (with images), tts and dictation.
+
+**Data** (artifact db, private per user under `data/users/<id>/`):
+- `profile`: placement results, known units, position in each course, script lesson, writing drill index, practice days, voice settings.
+- `c_<itemId>`: one scheduler state per card: `{s, d, reps, lapses, last, due}`.
+- Shared collection `reviews/<itemId>`: family feedback `{verdict: ok|awkward|wrong, better, note, at}`.
+- If there's no db (not signed in), it falls back to localStorage.
+
+**Scheduling:** FSRS-4.5 with default weights.
+- The grade buttons (Forgot / Hard / Got it / Easy) set the next review date.
+- A card counts as due for today's language if it's due within the next 24 hours, since the next session in that language is two days away.
+- Up to 4 overdue cards from the other language are mixed in.
+
+**Daily session** (`buildSession`), in this order:
+1. Reviews, up to 15.
+2. New material:
+   - Hindi: a unit chunk (dialogue and notes, then 4 phrases with a quick check) and 2 new writing drills.
+   - Gujarati: a script lesson (letter grid, a quiz per letter, tracing), then 3–4 phrases.
+3. One "make your own sentence" challenge, once 6 or more phrases are learned and Claude is available.
+4. Two listening multiple-choice questions.
+
+**Review modes for a phrase card:**
+- First 3 reviews rotate through: recognize (script → meaning), listen (audio → meaning), produce (English → say it).
+- After that: fresh Claude-made sentences using the phrase (variation), plus produce and listen.
+- Every answer can be spoken (dictation) or typed. Claude judges it as correct, close or wrong and suggests a grade.
+- "Give me choices" falls back to multiple choice. "Just show me" reveals the answer.
+
+**Pages:**
+- Today (home)
+- Course (browse all units and script lessons)
+- Sentences (unlimited sentence challenges)
+- Writing (free drawing-pad practice, with "Check with Claude" for handwriting)
+- Family review
+- Settings
+
+## Content so far
+- **Hindi:** 10 units (A2–B1):
+  1. tu/tum/aap
+  2. toh/hi/bhi/na
+  3. compound verbs with lena/dena
+  4. compound verbs with jaana/baithna/daalna/padna
+  5. the past with ने
+  6. मुझे-constructions
+  7. Hinglish
+  8. requests and "shall we"
+  9. guessing with होगा
+  10. cricket talk
+
+  Also 30 writing drills and a 14-question placement check.
+- **Gujarati:** 9 script lessons, taught through Devanagari, and 3 speaking units (greetings, છે/નથી, મને). Also a 7-question placement check.
+- **All content was written by Claude**, so it needs native-speaker review, especially the Gujarati.
+
+## Roadmap
+**Phase 2: speaking**
+- Pronunciation feedback.
+- A roleplay conversation partner (chaiwala, cousin, cricket fan).
+- Family members' own recordings used in place of computer voices.
+- More Gujarati speaking units.
+
+**Phase 3: depth**
+- Hindi and Gujarati up to C1:
+  - causatives
+  - "if… would" (conditionals)
+  - idioms (मुहावरे)
+  - formal and news Hindi
+  - Urdu-origin words
+- Listening built on real media.
+- Regional notes. Not yet known: which region the family's Gujarati is from.
+
+**Later, with outside services** (the learner is okay with this):
+- Azure or Google speech for pronunciation scores at the sound level (retroflex vs dental, aspiration).
+- Better Gujarati voices.
+- Generate content with the Claude API in batches and store it.
+- Possibly a standalone app outside claude.ai.
+
+## Open questions
+- Which region the family's Gujarati is from, and where their Hindi comes from.
+- Whether the family reviewer can get Editor access to the artifact. The learner's account is a school account, which may block outside invites. If it does, the reviewer uses the "Copy all feedback" fallback.
+- How good the Claude voice sounds in Gujarati compared with device voices.
