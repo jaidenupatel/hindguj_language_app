@@ -231,8 +231,10 @@ async function checkWriting(item, pad, out, btn) {
   btn.disabled = true; out.hidden = false; out.textContent = 'Claude is looking at your writing…';
   const L = LANG[item.lang].name;
   const target = item.t;
-  const prompt = `A learner practising ${L} handwriting was asked to write: "${target}"${item.tr ? ` (${item.tr})` : ''}${item.en ? `, meaning "${item.en}"` : ''}. The attached image is their handwriting on a pad, black ink on white.
-Judge it like a kind, precise ${L} teacher. Begin your reply with exactly one word: CORRECT, CLOSE, or NOT YET. Then, in at most 3 short sentences, name specific problems (wrong letter, vowel sign on the wrong side, ${item.lang === 'gu' ? 'a top line that Gujarati does not use' : 'missing or broken top line (shirorekha)'}, missing nukta or dot, a conjunct formed wrongly, proportions) and how to fix each. If it is correct, give one tip to make it look more native. Plain text, no markdown.`;
+  const prompt = `A learner practising ${L} handwriting on a phone or laptop touchscreen was asked to write: "${target}"${item.tr ? ` (${item.tr})` : ''}${item.en ? `, meaning "${item.en}"` : ''}. The attached image is their handwriting, black ink on white, drawn with a finger or mouse.
+Be generous about neatness. Wobbly or uneven lines, letters that aren't straight, odd sizes or spacing, and not following a guide exactly are all NORMAL for finger drawing: never count them against the learner.
+Judge only what matters for learning the script: (1) the right characters are there, in the right order; (2) they are combined correctly (half letters and conjuncts, which side the vowel signs go on, nukta or dots, ${item.lang === 'gu' ? 'no top line, since Gujarati does not use one' : 'a top line (shirorekha) joining the word, even a rough one'}); (3) a native reader would recognise the word.
+Begin your reply with exactly one word: CORRECT if a native reader would recognise it, even if it's messy (be generous: roughly right shapes count), CLOSE if one character or join is wrong or missing, NOT YET if it isn't recognisable or the characters are wrong. Then, in at most 2 short sentences, say which character or join to fix, if any. Never mention straightness, neatness or proportions. Plain text, no markdown.`;
   try {
     const blob = await pad.blob();
     const r = await ai.s(prompt, {images: [blob]});
@@ -240,6 +242,19 @@ Judge it like a kind, precise ${L} teacher. Begin your reply with exactly one wo
   } catch (e) {
     out.textContent = e && e.code === 'rate_limited' ? 'Claude is busy right now. Try again later.' : 'Could not check right now.';
   }
+  btn.disabled = false;
+}
+async function explainWriting(item, out, btn) {
+  if (!ai.s) return;
+  btn.disabled = true; out.hidden = false; out.textContent = 'Breaking it down…';
+  const L = LANG[item.lang].name;
+  try {
+    const r = await askJSON(`Explain to a learner how to write "${item.t}" in ${scriptName(item.lang)}${item.lang === 'gu' ? ' (they already read Devanagari, so compare each Gujarati character with its Devanagari twin)' : ''}. Focus on which characters it is made of, how and why they combine, and stroke order. Keep every step short.
+Return only JSON: {"parts":[{"c":"one character, half letter or vowel sign","name":"its name and sound, e.g. क (ka)","strokes":"stroke order in 2-4 short steps"}],"combine":"how the parts join: half letters or conjuncts, where vowel signs go, ${item.lang === 'gu' ? 'no top line' : 'the top line drawn last across the word'}","trick":"one memory trick or pattern"}`);
+    const parts = Array.isArray(r && r.parts) ? r.parts.slice(0, 8) : [];
+    out.innerHTML = `${parts.map(x => `<div class="row" style="align-items:flex-start;flex-wrap:nowrap"><span class="big" lang="${item.lang}" style="font-size:34px;min-width:52px">${esc(x.c)}</span><div><b>${esc(x.name)}</b><div class="small">${esc(x.strokes)}</div></div></div>`).join('')}
+      ${r.combine ? `<p class="small"><b>Putting it together:</b> ${esc(r.combine)}</p>` : ''}${r.trick ? `<p class="small"><b>Trick:</b> ${esc(r.trick)}</p>` : ''}<p class="small mute">Explained by Claude.</p>`;
+  } catch (e) { out.textContent = e && e.code === 'rate_limited' ? 'Claude is busy right now. Try again later.' : 'Could not explain right now.'; }
   btn.disabled = false;
 }
 
@@ -438,27 +453,170 @@ function bindChallenge(lang, ch, onNext) {
   document.getElementById('check').onclick = check;
   input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); check(); } });
 }
-let sp = {lang: null, ch: null, loading: false};
+// ---------- sentence ladder: word order → translate → free situations ----------
+const splitWords = t => String(t).replace(/[।.!?,…]/g, ' ').split(/\s+/).filter(Boolean);
+function sentenceLevel(lang) {
+  const n = learnedPhrases(lang).length;
+  return n < 6 ? 0 : n < 30 ? 1 : n < 70 ? 2 : 3;
+}
+function tileCandidates(lang) {
+  let c = learnedPhrases(lang).filter(p => splitWords(p.t).length >= 3);
+  if (c.length < 3) c = C[lang].units.slice(0, 2).flatMap(u => u.cards).filter(p => splitWords(p.t).length >= 3);
+  return c;
+}
+const ORDER_TIP = {
+  hi: 'Pattern: Hindi usually goes who → when/where → what → verb, and the verb comes last. Little words like को, में, से, ने come right after the word they belong to (घर में = in the house).',
+  gu: 'Pattern: Gujarati also puts the verb last, with છે / છું / છો at the very end. Endings like માં (in) and ને (to) join onto the word (ઘરમાં = in the house).'
+};
+function tilesHTML(it) {
+  return `<div class="kicker">Build the sentence</div>
+    <p class="en" style="font-size:22px">${esc(it.en)}</p><div>${regTag(it.reg)}</div>
+    <p class="small mute">Tap the words in the right order. Tap a word in your sentence to take it back.</p>
+    <div class="tiles ans" id="tAns"></div>
+    <div class="tiles" id="tBank"></div>
+    <div class="row" id="tBtns"><button class="btn big" id="tCheck">Check</button><button class="btn ghost" id="tClear">Clear</button></div>
+    <div id="tOut" class="ai" hidden></div>
+    <div class="row"><button class="btn big" id="tNext" hidden>Next</button></div>`;
+}
+function bindTiles(it, onNext) {
+  const words = splitWords(it.t), trw = splitWords(it.tr), showTr = trw.length === words.length;
+  const extra = [];
+  for (const x of shuffle(Object.values(ITEMS).filter(x => x.lang === it.lang && x.kind === 'phrase' && x.id !== it.id))) {
+    const w = splitWords(x.t), r = splitWords(x.tr);
+    for (let i = 0; i < w.length && extra.length < 2; i++) if (!words.includes(w[i]) && !extra.some(e => e.w === w[i])) extra.push({w: w[i], tr: r.length === w.length ? r[i] : ''});
+    if (extra.length >= 2) break;
+  }
+  const tiles = shuffle([...words.map((w, i) => ({w, tr: showTr ? trw[i] : ''})), ...extra]).map((t, k) => ({...t, k}));
+  const ans = document.getElementById('tAns'), bank = document.getElementById('tBank');
+  let chosen = [], done = false;
+  const btn = t => `<button class="tile" data-k="${t.k}"><span lang="${it.lang}">${esc(t.w)}</span>${t.tr ? `<small>${esc(t.tr)}</small>` : ''}</button>`;
+  const draw = () => {
+    ans.innerHTML = chosen.map(k => btn(tiles[k])).join('') || '<span class="small mute">Your sentence goes here</span>';
+    bank.innerHTML = tiles.filter(t => !chosen.includes(t.k)).map(btn).join('');
+  };
+  ans.onclick = e => { const b = e.target.closest('[data-k]'); if (!b || done) return; chosen = chosen.filter(k => k !== +b.dataset.k); draw(); };
+  bank.onclick = e => { const b = e.target.closest('[data-k]'); if (!b || done) return; chosen.push(+b.dataset.k); draw(); };
+  document.getElementById('tClear').onclick = () => { if (!done) { chosen = []; draw(); } };
+  document.getElementById('tCheck').onclick = () => {
+    if (!chosen.length) { toast('Tap some words first.'); return; }
+    done = true;
+    const ok = chosen.map(k => tiles[k].w).join(' ') === words.join(' ');
+    const out = document.getElementById('tOut'); out.hidden = false;
+    out.innerHTML = `<b class="verdict ${ok ? 'ok' : 'bad'}">${ok ? 'Right!' : 'Not quite.'}</b> ${ok ? '' : 'The natural order is:'}
+      <div class="row">${sayBtn(it.t, it.lang)}<span class="big" lang="${it.lang}" style="font-size:26px">${esc(it.t)}</span></div><div class="tr">${esc(it.tr)}</div>
+      ${it.note ? `<div class="note small">${esc(it.note)}</div>` : ''}${ok ? '' : `<div class="note small">${esc(ORDER_TIP[it.lang])}</div>`}`;
+    speech.say(it.t, it.lang);
+    if (!ok) {
+      const c = S.cards[it.id]; if (c) { S.cards[it.id] = {...c, due: Math.min(c.due, Date.now() + DAY)}; store.saveCard(it.id); }
+      document.getElementById('tBtns').innerHTML = '<button class="btn ghost" id="tRetry">Try again</button>';
+      document.getElementById('tRetry').onclick = () => { done = false; chosen = []; out.hidden = true; document.getElementById('tBtns').innerHTML = '<button class="btn big" id="tCheck2">Check</button>'; draw(); bindTilesRecheck(); };
+    } else document.getElementById('tBtns').hidden = true;
+    const nx = document.getElementById('tNext'); nx.hidden = false; nx.onclick = onNext;
+  };
+  const bindTilesRecheck = () => {
+    document.getElementById('tCheck2').onclick = () => {
+      if (!chosen.length) { toast('Tap some words first.'); return; }
+      const ok = chosen.map(k => tiles[k].w).join(' ') === words.join(' ');
+      done = true;
+      const out = document.getElementById('tOut'); out.hidden = false;
+      out.innerHTML = `<b class="verdict ${ok ? 'ok' : 'bad'}">${ok ? 'Right this time!' : 'Still not quite.'}</b><div class="row">${sayBtn(it.t, it.lang)}<span class="big" lang="${it.lang}" style="font-size:26px">${esc(it.t)}</span></div><div class="tr">${esc(it.tr)}</div>`;
+      document.getElementById('tBtns').hidden = true;
+    };
+  };
+  draw();
+}
+async function makeTranslate(lang) {
+  const L = LANG[lang].name;
+  let pool = learnedPhrases(lang).filter(p => splitWords(p.t).length >= 2);
+  if (pool.length < 3) pool = C[lang].units[0].cards;
+  const base = pool[Math.floor(Math.random() * pool.length)];
+  const r = await askJSON(`A learner of natural, everyday spoken ${L} knows this phrase: "${base.t}" (${base.tr}) = "${base.en}". Make ONE short English sentence (8 words at most) for them to translate into ${L}. Change exactly ONE thing about the phrase: the person (I → she, you → they), the object, the time, or make it negative. Use only the phrase's grammar plus that one change, and keep it natural, the way people really talk. Return only JSON: {"en":"English sentence","t":"answer in ${scriptName(lang)}","tr":"romanization","change":"what changed, in a few words","tip":"one short grammar pattern for that change, e.g. how the verb ending changes for a woman"}`);
+  if (!r || !r.en || !r.t) throw new Error('bad');
+  return {base: base.id, en: String(r.en), t: String(r.t), tr: String(r.tr || ''), change: String(r.change || ''), tip: String(r.tip || ''), reg: base.reg, lang, kind: 'gen'};
+}
+function translateHTML(x) {
+  const b = ITEMS[x.base];
+  return `<div class="kicker">Translate</div>
+    <p class="small mute" style="margin-bottom:0">You know:</p>
+    <div class="row">${sayBtn(b.t, b.lang)}<span lang="${b.lang}" style="font-size:24px">${esc(b.t)}</span><span class="tr">${esc(b.tr)} · ${esc(b.en)}</span></div>
+    <p class="small mute" style="margin-bottom:0">Now say:</p>
+    <p class="en" style="font-size:24px;margin-top:0">${esc(x.en)}</p>
+    ${x.change ? `<p class="small">What changed: ${esc(x.change)}</p>` : ''}
+    <div class="ansrow"><input type="text" id="ansIn" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${dict.d ? 'Speak or type' : 'Type'} in ${LANG[x.lang].name}" aria-label="Your translation"><button class="btn ghost" id="mic" hidden>Speak</button></div>
+    <p class="small mute">${scriptName(x.lang)} or English letters are both fine.</p>
+    <div class="row" id="xBtns"><button class="btn big" id="check">Check</button><button class="btn ghost" id="xTip">Show the pattern</button><button class="btn ghost" id="show">Just show me</button></div>
+    <div id="xTipOut" class="note small" hidden>${esc(x.tip)}</div>
+    <div id="judge" class="ai" hidden></div>
+    <div id="back" hidden><div class="row">${sayBtn(x.t, x.lang)}<span class="big" lang="${x.lang}" style="font-size:28px">${esc(x.t)}</span></div><div class="tr">${esc(x.tr)}</div></div>
+    <div class="row"><button class="btn big" id="xNext" hidden>Next</button></div>`;
+}
+function bindTranslate(x, onNext) {
+  const input = document.getElementById('ansIn');
+  bindMic(document.getElementById('mic'), input, x.lang);
+  const finish = () => {
+    dict.stop();
+    document.getElementById('xBtns').hidden = true; document.getElementById('back').hidden = false;
+    document.getElementById('xTipOut').hidden = !x.tip; input.disabled = true; document.getElementById('mic').hidden = true;
+    const nx = document.getElementById('xNext'); nx.hidden = false; nx.onclick = onNext;
+    speech.say(x.t, x.lang);
+  };
+  const check = async () => {
+    const a = input.value.trim();
+    if (!a) { toast('Say or type your translation first.'); input.focus(); return; }
+    const cb = document.getElementById('check'); cb.disabled = true; cb.textContent = 'Checking…';
+    const r = await judgeAnswer('produce', x, a);
+    const [label, cls] = VERDICT[r.verdict] || VERDICT.close;
+    const j = document.getElementById('judge'); j.hidden = false;
+    const fix = r.fix && r.fix.t && r.verdict !== 'correct' ? `<div class="row">${sayBtn(String(r.fix.t), x.lang)}<span lang="${x.lang}" style="font-size:22px">${esc(r.fix.t)}</span><span class="tr">${esc(r.fix.tr || '')}</span></div>` : '';
+    j.innerHTML = `<b class="verdict ${cls}">${label}</b> ${esc(r.feedback || '')}${fix}`;
+    finish();
+  };
+  document.getElementById('check').onclick = check;
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); check(); } });
+  document.getElementById('xTip').onclick = () => { document.getElementById('xTipOut').hidden = false; };
+  document.getElementById('show').onclick = finish;
+}
+
+let sp = {lang: null, mode: null, item: null, loading: false};
+const SP_MODES = [['tiles', '1. Word order'], ['translate', '2. Translate'], ['free', '3. Free situations']];
 function renderSpeak() {
   const lang = sp.lang || override || todayLang().lang;
   document.body.dataset.lang = lang;
   SAY.length = 0;
-  const tabs = `<h1>Make your own sentences</h1><p>Claude gives you a situation built from phrases you've learned. You say or type your own sentence, then see how a native would put it.</p>
-    <div class="tabs" role="group" aria-label="Language">${['hi', 'gu'].map(l => `<button data-l="${l}" aria-pressed="${l === lang}">${LANG[l].name}</button>`).join('')}</div>`;
-  if (!ai.s) { app.innerHTML = tabs + '<p class="banner">This needs Claude, which is only available when you open Rozana on claude.ai while signed in.</p>'; }
-  else if (!sp.ch || sp.ch.lang !== lang) {
-    app.innerHTML = tabs + '<p class="mute">Setting up a situation…</p>';
+  const lvl = Math.max(1, sentenceLevel(lang));
+  const rec = SP_MODES[Math.min(lvl, 3) - 1][0];
+  const mode = sp.mode || rec;
+  const head = `<h1>Sentences</h1><p>Build up step by step: first put words in order, then translate small changes to phrases you know, then make your own sentences.</p>
+    <div class="tabs" role="group" aria-label="Language">${['hi', 'gu'].map(l => `<button data-l="${l}" aria-pressed="${l === lang}">${LANG[l].name}</button>`).join('')}</div>
+    <div class="tabs" role="group" aria-label="Level">${SP_MODES.map(([m, l]) => `<button data-m="${m}" aria-pressed="${m === mode}">${l}${m === rec ? ' · for you now' : ''}</button>`).join('')}</div>`;
+  const bindHead = () => {
+    app.querySelectorAll('[data-l]').forEach(b => b.onclick = () => { sp.lang = b.dataset.l; sp.item = null; sp.mode = null; renderSpeak(); });
+    app.querySelectorAll('[data-m]').forEach(b => b.onclick = () => { sp.mode = b.dataset.m; sp.item = null; renderSpeak(); });
+  };
+  const again = () => { sp.item = null; renderSpeak(); window.scrollTo(0, 0); };
+  if (mode === 'tiles') {
+    if (!sp.item || sp.item.m !== 'tiles' || sp.item.lang !== lang) { const c = tileCandidates(lang); sp.item = {m: 'tiles', lang, id: c[Math.floor(Math.random() * c.length)].id}; }
+    app.innerHTML = head + `<section class="stage" style="min-height:0">${tilesHTML(ITEMS[sp.item.id])}</section>`;
+    bindHead(); bindTiles(ITEMS[sp.item.id], again); document.getElementById('tNext').textContent = 'Another one';
+    return;
+  }
+  if (!ai.s) { app.innerHTML = head + '<p class="banner">This level needs Claude, which only works when you open Rozana on claude.ai while signed in. Word order works anywhere.</p>'; bindHead(); return; }
+  if (!sp.item || sp.item.m !== mode || sp.item.lang !== lang) {
+    app.innerHTML = head + '<p class="mute">Claude is setting one up…</p>'; bindHead();
     if (!sp.loading) {
       sp.loading = true;
-      makeChallenge(lang).then(ch => { sp.ch = {...ch, lang}; }).catch(() => { sp.err = true; })
-        .finally(() => { sp.loading = false; if (route() === 'speak') { if (sp.err) { sp.err = false; app.innerHTML = tabs + '<p class="banner">Claude could not set one up just now. Reload to try again.</p>'; bindTabs(); } else renderSpeak(); } });
+      (mode === 'translate' ? makeTranslate(lang) : makeChallenge(lang)).then(v => { sp.item = {m: mode, lang, v}; }).catch(() => { sp.err = true; })
+        .finally(() => { sp.loading = false; if (route() === 'speak') { if (sp.err) { sp.err = false; app.innerHTML = head + '<p class="banner">Claude could not set one up just now. Try again in a moment.</p>'; bindHead(); } else renderSpeak(); } });
     }
-  } else {
-    app.innerHTML = tabs + `<section class="stage" style="min-height:0">${challengeHTML(lang, sp.ch, 'New situation')}</section>`;
-    bindChallenge(lang, sp.ch, () => { sp.ch = null; renderSpeak(); });
+    return;
   }
-  function bindTabs() { app.querySelectorAll('[data-l]').forEach(b => b.onclick = () => { sp.lang = b.dataset.l; sp.ch = null; renderSpeak(); }); }
-  bindTabs();
+  if (mode === 'translate') {
+    app.innerHTML = head + `<section class="stage" style="min-height:0">${translateHTML(sp.item.v)}</section>`;
+    bindHead(); bindTranslate(sp.item.v, again); document.getElementById('xNext').textContent = 'Another one';
+  } else {
+    app.innerHTML = head + `<section class="stage" style="min-height:0">${challengeHTML(lang, sp.item.v, 'New situation')}</section>`;
+    bindHead(); bindChallenge(lang, sp.item.v, again);
+  }
 }
 
 // ---------- writing pad ----------
@@ -516,9 +674,12 @@ function padBlock(item, {guide = false} = {}) {
     <button class="btn ghost" id="padUndo">Undo</button>
     <button class="btn ghost" id="padClear">Clear</button>
     <button class="btn ghost" id="padGuide" aria-pressed="${guide}">${guide ? 'Hide guide' : 'Show guide'}</button>
+    ${ai.s ? '<button class="btn ghost" id="padHow">How do I write this?</button>' : ''}
     ${ai.s && ai.img ? '<button class="btn ghost" id="padAI">Check with Claude</button>' : ''}
   </div>
-  <div class="ai" id="padOut" hidden></div>`;
+  <div class="ai" id="padHowOut" hidden></div>
+  <div class="ai" id="padOut" hidden></div>
+  <p class="small mute">Lines don't need to be neat. What matters: the right letters, how they join, and the order you draw them.</p>`;
 }
 let activePad = null;
 function bindPad(item, guide) {
@@ -531,6 +692,8 @@ function bindPad(item, guide) {
   gb.onclick = () => { const on = !pad.guideOn(); pad.guide(on); gb.textContent = on ? 'Hide guide' : 'Show guide'; gb.setAttribute('aria-pressed', on); };
   const ab = document.getElementById('padAI');
   if (ab) ab.onclick = () => checkWriting(item, pad, document.getElementById('padOut'), ab);
+  const hw = document.getElementById('padHow');
+  if (hw) hw.onclick = () => explainWriting(item, document.getElementById('padHowOut'), hw);
   return pad;
 }
 
@@ -606,7 +769,13 @@ function buildSession(lang) {
     }
     adv.pos = nextUnitChunk('gu', steps, L < C.gu.script.length ? 3 : 4);
   }
-  if (ai.s && learnedPhrases(lang).length >= 6) steps.push({type: 'build'});
+  const lvl = sentenceLevel(lang);
+  if (lvl >= 1) {
+    const tc = shuffle(tileCandidates(lang).filter(p => !inSession.has(p.id)));
+    if (lvl === 1) tc.slice(0, 2).forEach(p => steps.push({type: 'tiles', id: p.id}));
+    if (lvl === 2) { if (tc[0]) steps.push({type: 'tiles', id: tc[0].id}); if (ai.s) steps.push({type: 'translate'}); }
+    if (lvl === 3 && ai.s) { steps.push({type: 'translate'}); steps.push({type: 'build'}); }
+  }
   const known = Object.keys(S.cards).filter(id => ITEMS[id] && ITEMS[id].lang === lang && ITEMS[id].kind === 'phrase' && !inSession.has(id));
   for (const id of shuffle(known).slice(0, 2)) steps.push({type: 'listen', id});
   steps.push({type: 'done'});
@@ -708,6 +877,18 @@ function renderSession() {
     };
   } else if (st.type === 'recall') {
     const r = renderRecall(st, it, L); html = r.html; bind = r.bind;
+  } else if (st.type === 'tiles') {
+    html = tilesHTML(it);
+    bind = () => bindTiles(it, next);
+  } else if (st.type === 'translate') {
+    if (!st.x) {
+      html = `<div class="kicker">Translate</div><p class="mute">Claude is making a sentence from a phrase you know…</p>`;
+      bind = () => {
+        const step = st;
+        makeTranslate(run.lang).then(x => { step.x = x; }).catch(() => { step.skip = true; })
+          .finally(() => { if (run && run.steps[run.i] === step) { if (step.skip) next(); else renderSession(); } });
+      };
+    } else { html = translateHTML(st.x); bind = () => bindTranslate(st.x, next); }
   } else if (st.type === 'build') {
     if (!st.ch) {
       html = `<div class="kicker">Make your own sentence</div><p class="mute">Claude is setting up a situation from what you've learned…</p>`;

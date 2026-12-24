@@ -9,7 +9,9 @@ Read this first in any new session working on Rozana.
 - **Natural, spoken language** that people actually use (registers, Hinglish, filler words, regional usage), not formal textbook language.
 - **5–10 minutes a day**, alternating languages day by day.
 - Not much interest in game elements (streaks, points).
-- Wants to **form their own sentences**, not repeat the same fixed phrases.
+- Wants to **form their own sentences**, not repeat the same fixed phrases, but **built up gradually**: parts of sentences first, then translating bigger sentences. Open-ended situations felt too advanced early on.
+- **Learns best through grammar patterns and tricks** (for example "add ने in the past with verbs that take an object"). They're strong at grammar in other languages, so explicit rules, patterns and memory tricks should be central.
+- **Handwriting on a touchscreen is never neat.** Writing practice should focus on which characters are which, how and when they combine, and stroke order, not on matching the guide exactly.
 - Uses it on **phone and laptop**. Claude writes all the code.
 - A **native-speaker family member** can review content.
 - Open to outside APIs and platforms in later versions.
@@ -45,6 +47,15 @@ The code lives in the GitHub repo `jaidenupatel/hindguj_language_app` (branch `m
 - First 3 reviews rotate through: recognize (script → meaning), listen (audio → meaning), produce (English → say it).
 - After that: fresh Claude-made sentences using the phrase (variation), plus produce and listen.
 - Every answer can be spoken (dictation) or typed. Claude judges it as correct, close or wrong and suggests a grade.
+
+**Sentence ladder** (`sentenceLevel` counts learned phrases in that language):
+1. Under 30 phrases: **word order**. Tap word tiles into the right order. Romanization appears under each tile, plus 2 extra words as distractors. A wrong answer shows the word-order pattern. No Claude needed.
+2. 30–69 phrases: **translate**. Claude takes a phrase you know and changes exactly one thing (person, object, time or negation). You translate the new sentence, and "Show the pattern" gives the grammar rule for that change.
+3. 70+ phrases: **free situations**, where you make your own sentence for a situation.
+
+The Sentences page offers all three levels and marks the recommended one.
+
+**Writing check:** Claude grades leniently. It accepts the word if a native reader would recognise it, and judges only the characters, joins, vowel-sign side, nukta and top line. Neatness and straightness never count. "How do I write this?" breaks the word into its characters, with stroke order, how they combine, and a memory trick.
 - "Give me choices" falls back to multiple choice. "Just show me" reveals the answer.
 
 **Pages:**
@@ -73,7 +84,14 @@ The code lives in the GitHub repo `jaidenupatel/hindguj_language_app` (branch `m
 - **All content was written by Claude**, so it needs native-speaker review, especially the Gujarati.
 
 ## Roadmap
-**Phase 2: speaking**
+**Phase 2: grammar patterns + speaking**
+- **Grammar patterns at the centre**:
+  - every unit teaches one clear rule or trick, like the ने lesson the learner liked
+  - a short pattern drill: apply the rule to new words, e.g. change the gender or tense
+  - a "pattern cheat sheet" page collecting every rule learned
+  - mixed reviews that ask which rule applies
+  - Hindi ↔ Gujarati pattern comparisons
+- Smaller steps before full sentences: word → phrase → sentence chains.
 - Pronunciation feedback.
 - A roleplay conversation partner (chaiwala, cousin, cricket fan).
 - Family members' own recordings used in place of computer voices.
