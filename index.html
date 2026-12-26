@@ -127,6 +127,31 @@ textarea,input[type=text],select{font-size:16px;border:1px solid var(--line);bor
 label{font-weight:600;font-size:15px}
 .toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 18px;border-radius:12px;font-size:15px;z-index:9;max-width:90vw}
 .pill{display:inline-block;padding:2px 10px;border-radius:999px;background:var(--line);font-size:14px}
+/* roadmap */
+.rmSum h3{margin:0 0 6px;font-size:16px}.rmSum ul{margin:0;padding-left:18px}.rmSum li{margin:3px 0;font-size:14px}
+.rmSec{margin-top:26px}
+.path{display:flex;flex-direction:column;gap:6px}
+.node{display:flex;align-items:center;gap:14px;transform:translateX(var(--sh));padding:4px 0}
+.node .dot{flex:none;width:58px;height:58px;border-radius:50%;border:3px solid var(--line);background:var(--card);font-size:20px;font-weight:700;color:var(--mute);box-shadow:0 4px 0 var(--line)}
+.node.done .dot{background:var(--lc);border-color:var(--lc);color:#fff;box-shadow:0 4px 0 rgb(0 0 0/.2)}
+.node.now .dot{width:70px;height:70px;border-color:var(--lc);color:var(--lc);box-shadow:0 0 0 6px color-mix(in srgb,var(--lc) 20%,transparent),0 4px 0 var(--lc)}
+.node.planned .dot{border-style:dashed;box-shadow:none}
+.node.later .nodeT{opacity:.7}
+.nodeT{max-width:min(420px,62vw)}.nodeT .small{margin-top:2px}
+.nodeBody{margin:4px 0 10px}
+@media (max-width:520px){.node{transform:translateX(calc(var(--sh) * .4))}}
+/* alphabet */
+.abc{display:flex;flex-direction:column;gap:8px;margin:12px 0}
+.abcRow{border-radius:12px;padding:6px 8px;border:2px solid transparent}
+.abcRow.hl{border-color:var(--lc);background:color-mix(in srgb,var(--lc) 8%,var(--card))}
+.abcRow.later{opacity:.35}
+.abcT{font-size:13px;color:var(--mute);margin-bottom:4px}
+.abcLs{display:flex;flex-wrap:wrap;gap:6px}
+.abcCols{display:none}
+.abcL{display:inline-flex;flex-direction:column;align-items:center;min-width:56px;min-height:56px;padding:4px 6px;border-radius:10px;border:2px solid var(--line);background:var(--card);font-size:26px;line-height:1.15}
+.abcL small{font-size:11px;color:var(--mute)}
+@media (min-width:640px){.abcCols{display:grid;grid-template-columns:0 repeat(5,62px);gap:6px;font-size:11px;color:var(--mute);padding:0 8px;text-align:center}}
+.tile.wrong{border-color:#b3261e;background:#fbe9e7}
 /* grammar patterns */
 .rule,.trick,.cmp{border-radius:12px;padding:10px 14px;margin:10px 0}
 .rule{background:color-mix(in srgb,var(--lc) 10%,var(--card));border:2px solid var(--lc)}
@@ -159,7 +184,8 @@ details summary{cursor:pointer;min-height:32px}
   <a class="brand" href="#">Rozana <small>रोज़ाना · રોજ</small></a>
   <nav aria-label="Main">
     <a href="#" data-r="">Today</a>
-    <a href="#course" data-r="course">Course</a>
+    <a href="#course" data-r="course">Roadmap</a>
+    <a href="#abc" data-r="abc">Alphabet</a>
     <a href="#rules" data-r="rules">Rules</a>
     <a href="#speak" data-r="speak">Sentences</a>
     <a href="#write" data-r="write">Writing</a>
@@ -170,6 +196,7 @@ details summary{cursor:pointer;min-height:32px}
 <main id="app"><p class="mute">Loading your course…</p></main>
 <script src="content.js"></script>
 <script src="patterns.js"></script>
+<script src="syllabus.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

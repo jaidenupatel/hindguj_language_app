@@ -21,26 +21,32 @@ function toast(msg) {
 const ITEMS = {};
 const UNITS = {};
 function buildRegistry() {
-  for (const lang of ['hi', 'gu']) {
-    C[lang].units.forEach((u, ui) => {
-      u.id = lang + '-u' + (ui + 1); u.lang = lang; u.index = ui;
-      u.lines = u.dialogue.map((l, i) => ({id: u.id + '-d' + i, lang, who: l[0], t: l[1], tr: l[2], en: l[3], kind: 'line', unit: u.id}));
-      u.cards = u.phrases.map((p, i) => ({id: u.id + '-c' + i, lang, t: p[0], tr: p[1], en: p[2], reg: p[3], note: p[4] || '', kind: 'phrase', unit: u.id}));
-      for (const x of [...u.lines, ...u.cards]) ITEMS[x.id] = x;
-      UNITS[u.id] = u;
-    });
-  }
+  for (const lang of ['hi', 'gu']) C[lang].units.forEach((u, ui) => registerUnit(lang, u, ui, false));
   C.hi.writing.forEach((w, i) => { ITEMS['hi-w' + i] = {id: 'hi-w' + i, lang: 'hi', t: w[0], tr: w[1], en: w[2], focus: w[3], kind: 'write'}; });
   C.gu.script.forEach((L, li) => {
     L.items = L.letters.map((r, i) => ({id: 'gu-s' + li + '-' + i, lang: 'gu', t: r[0], dev: r[1], sound: r[2], ex: r[3], extr: r[4], exen: r[5], kind: 'letter', lesson: li}));
     for (const x of L.items) ITEMS[x.id] = x;
   });
   buildPatterns();
+  buildAlphabet();
+}
+// Hand-written units are hi-u1, hi-u2…; units Claude drafts from the syllabus are hi-d11, hi-d12….
+function registerUnit(lang, u, ui, drafted) {
+  if (drafted) { u = JSON.parse(JSON.stringify(u)); C[lang].units[ui] = u; }
+  u.id = lang + (drafted ? '-d' : '-u') + (ui + 1); u.lang = lang; u.index = ui;
+  u.lines = u.dialogue.map((l, i) => ({id: u.id + '-d' + i, lang, who: l[0], t: l[1], tr: l[2], en: l[3], kind: 'line', unit: u.id}));
+  u.cards = u.phrases.map((p, i) => ({id: u.id + '-c' + i, lang, t: p[0], tr: p[1], en: p[2], reg: p[3], note: p[4] || '', kind: 'phrase', unit: u.id}));
+  for (const x of [...u.lines, ...u.cards]) ITEMS[x.id] = x;
+  UNITS[u.id] = u;
+  if (drafted && u.pattern) addPattern(lang, {...u.pattern, id: u.id + '-p', unit: u.id, drafted: true});
+}
+function registerDrafts() {
+  for (const lang of ['hi', 'gu']) for (let i = C[lang].units.length; S.drafts[lang + '_' + i]; i++) registerUnit(lang, S.drafts[lang + '_' + i], i, true);
 }
 
 // ---------- state + storage ----------
-const S = {profile: null, cards: {}, reviews: {}, mode: 'local', uid: null};
-const defProfile = () => ({v: 1, placed: {hi: false, gu: false}, known: [], pos: {hi: {u: 0, c: 0}, gu: {u: 0, c: 0}}, script: 0, writeNext: 0, lastLang: null, days: [], rate: 0.9, engine: 'claude', sessions: {hi: 0, gu: 0}});
+const S = {profile: null, cards: {}, reviews: {}, drafts: {}, mode: 'local', uid: null};
+const defProfile = () => ({v: 1, placed: {hi: false, gu: false}, known: [], pos: {hi: {u: 0, c: 0}, gu: {u: 0, c: 0}}, script: 0, writeNext: 0, lastLang: null, days: [], rate: 0.9, engine: 'claude', sessions: {hi: 0, gu: 0}, abc: {hi: 0, gu: 0}});
 const LKEY = 'rozana:v1';
 const store = {
   db: null, col: null, pending: new Map(), busy: false,
@@ -58,6 +64,7 @@ const store = {
           const v = d.data();
           if (d.id === 'profile') S.profile = {...defProfile(), ...JSON.parse(JSON.stringify(v))};
           else if (d.id.startsWith('c_')) S.cards[d.id.slice(2)] = {...v};
+          else if (d.id.startsWith('u_')) { try { S.drafts[d.id.slice(2)] = JSON.parse(v.json); } catch {} }
         }
         S.mode = 'sync';
       } catch (e) {
@@ -69,7 +76,7 @@ const store = {
     if (S.mode !== 'sync') {
       try {
         const raw = JSON.parse(localStorage.getItem(LKEY) || 'null');
-        if (raw) { S.profile = {...defProfile(), ...raw.profile}; S.cards = raw.cards || {}; }
+        if (raw) { S.profile = {...defProfile(), ...raw.profile}; S.cards = raw.cards || {}; S.drafts = raw.drafts || {}; }
       } catch {}
       if (!this.db) this.loadLocalReviews();
     }
@@ -77,7 +84,7 @@ const store = {
   },
   saveLocal() {
     if (S.mode === 'sync') return;
-    try { localStorage.setItem(LKEY, JSON.stringify({profile: S.profile, cards: S.cards})); } catch {}
+    try { localStorage.setItem(LKEY, JSON.stringify({profile: S.profile, cards: S.cards, drafts: S.drafts})); } catch {}
   },
   put(docId, data) {
     if (S.mode !== 'sync') { this.saveLocal(); return; }
@@ -85,6 +92,7 @@ const store = {
   },
   saveProfile() { this.put('profile', JSON.parse(JSON.stringify(S.profile))); },
   saveCard(id) { this.put('c_' + id, S.cards[id]); },
+  saveDraft(key) { this.put('u_' + key, {json: JSON.stringify(S.drafts[key])}); },
   async flush() {
     if (this.busy) return; this.busy = true;
     while (this.pending.size) {
@@ -232,14 +240,17 @@ async function checkWriting(item, pad, out, btn) {
   btn.disabled = true; out.hidden = false; out.textContent = 'Claude is looking at your writing…';
   const L = LANG[item.lang].name;
   const target = item.t;
-  const prompt = `A learner practising ${L} handwriting on a phone or laptop touchscreen was asked to write: "${target}"${item.tr ? ` (${item.tr})` : ''}${item.en ? `, meaning "${item.en}"` : ''}. The attached image is their handwriting, black ink on white, drawn with a finger or mouse.
-Be generous about neatness. Wobbly or uneven lines, letters that aren't straight, odd sizes or spacing, and not following a guide exactly are all NORMAL for finger drawing: never count them against the learner.
-Judge only what matters for learning the script: (1) the right characters are there, in the right order; (2) they are combined correctly (half letters and conjuncts, which side the vowel signs go on, nukta or dots, ${item.lang === 'gu' ? 'no top line, since Gujarati does not use one' : 'a top line (shirorekha) joining the word, even a rough one'}); (3) a native reader would recognise the word.
-Begin your reply with exactly one word: CORRECT if a native reader would recognise it, even if it's messy (be generous: roughly right shapes count), CLOSE if one character or join is wrong or missing, NOT YET if it isn't recognisable or the characters are wrong. Then, in at most 2 short sentences, say which character or join to fix, if any. Never mention straightness, neatness or proportions. Plain text, no markdown.`;
+  const prompt = `A learner practising ${L} handwriting with a finger or mouse on a touchscreen was asked to write "${target}"${item.tr ? ` (${item.tr})` : ''}${item.en ? `, meaning "${item.en}"` : ''}. The image shows their writing, cropped and redrawn with thick even lines.
+Your job is to encourage. Finger writing is always shaky, so assume they meant to write "${target}" and ask one question: if a native reader were told which word this is meant to be, would they agree these are the right letters in the right order? If yes, the verdict is CORRECT, even when lines wobble, letters are uneven or oddly sized, curves are too big or small, letters touch or have gaps, or ${item.lang === 'gu' ? 'a stray top line appears' : 'the top line (shirorekha) is missing, broken or crooked'}.
+Say CLOSE only for a real script mistake: one letter clearly replaced by a DIFFERENT letter, a letter, vowel sign or half letter missing, or a vowel sign on the wrong side. Say NOT YET only if most of the word is missing or unreadable. When unsure, choose the kinder verdict.
+Reply in two lines. Line 1: just CORRECT, CLOSE or NOT YET. Line 2: for CLOSE or NOT YET, name the one letter to fix and how (for example "The ि sign goes before the letter, on the left"). For CORRECT, one short friendly tip about how a letter is built or the order of its strokes, starting with "Tip:". Never mention neatness, straightness, size or proportions.`;
   try {
     const blob = await pad.blob();
     const r = await ai.s(prompt, {images: [blob]});
-    out.textContent = r.text || '';
+    const t = String(r.text || '').trim(), m = t.match(/^\W*(CORRECT|CLOSE|NOT YET)\W*/i);
+    const v = m ? m[1].toUpperCase() : '';
+    const [label, cls] = v === 'CORRECT' ? ['Looks right ✓', 'ok'] : v === 'CLOSE' ? ['Nearly there', 'mid'] : v ? ['Not yet', 'bad'] : ['', ''];
+    out.innerHTML = `${label ? `<b class="verdict ${cls}">${label}</b> ` : ''}${esc(m ? t.slice(m[0].length) : t)}`;
   } catch (e) {
     out.textContent = e && e.code === 'rate_limited' ? 'Claude is busy right now. Try again later.' : 'Could not check right now.';
   }
@@ -623,11 +634,12 @@ function renderSpeak() {
 // ---------- grammar patterns: rule + trick + drills ----------
 const PATTERNS = {hi: [], gu: []};
 function buildPatterns() {
-  for (const lang of ['hi', 'gu']) for (const p of (C[lang].patterns || [])) {
-    const it = {...p, lang, kind: 'pattern', t: p.title, en: p.rule,
-      drills: p.drills.map(d => ({instr: d[0], given: d[1], a: d[2], tr: d[3], en: d[4], wrong: d[5] || [], gtr: d[6] || ''}))};
-    ITEMS[p.id] = it; PATTERNS[lang].push(it);
-  }
+  for (const lang of ['hi', 'gu']) for (const p of (C[lang].patterns || [])) addPattern(lang, p);
+}
+function addPattern(lang, p) {
+  const it = {...p, lang, kind: 'pattern', t: p.title, en: p.rule, examples: p.examples || [],
+    drills: p.drills.map(d => ({instr: d[0], given: d[1], a: d[2], tr: d[3], en: d[4], wrong: d[5] || [], gtr: d[6] || ''}))};
+  ITEMS[p.id] = it; PATTERNS[lang].push(it);
 }
 const learnedPatterns = lang => PATTERNS[lang].filter(p => S.cards[p.id]);
 const unitNo = p => p.unit && UNITS[p.unit] ? UNITS[p.unit].index + 1 : 0;
@@ -830,9 +842,16 @@ function makePad(el, lang, guideText) {
     clear() { strokes = []; redraw(); }, undo() { strokes.pop(); redraw(); },
     guide(on) { showGuide = on; drawGuide(); }, guideOn: () => showGuide,
     empty: () => !strokes.length,
+    // Exported for Claude: cropped to the writing, scaled to a fixed size, with even, thick strokes.
     blob() {
-      const c = document.createElement('canvas'); c.width = d.width; c.height = d.height;
-      const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(d, 0, 0);
+      const all = strokes.flat();
+      let x0 = Math.min(...all.map(p => p[0])), x1 = Math.max(...all.map(p => p[0])), y0 = Math.min(...all.map(p => p[1])), y1 = Math.max(...all.map(p => p[1]));
+      const m = Math.max(x1 - x0, y1 - y0) * 0.12 + 10; x0 -= m; y0 -= m; x1 += m; y1 += m;
+      const k = 360 / Math.max(80, y1 - y0);
+      const c = document.createElement('canvas'); c.width = Math.round(Math.min(1400, (x1 - x0) * k)); c.height = Math.round((y1 - y0) * k);
+      const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+      x.setTransform(k, 0, 0, k, -x0 * k, -y0 * k);
+      for (const s of strokes) { seg(x, s); }
       return new Promise(r => c.toBlob(r, 'image/png'));
     },
     stop() { padRO.disconnect(); }
@@ -927,6 +946,12 @@ function buildSession(lang) {
   const od = dueIds(other(lang), now, 4);
   for (const id of [...rev, ...od]) steps.push(reviewStep(id));
   const inSession = new Set(steps.map(s => s.id));
+  const ar = S.profile.abc[lang] || 0;
+  if (ar < ABC[lang].length && (lang === 'hi' || S.profile.script >= C.gu.script.length)) {
+    steps.push({type: 'abc', row: ar}, {type: 'abcOrder', row: ar});
+    if (ar > 0) steps.push({type: 'abcNext', q: abcNextQ(lang, ar + 1)});
+    adv.abc = ar + 1;
+  }
   if (lang === 'hi') {
     adv.pos = nextUnitChunk('hi', steps, 4);
     let k = S.profile.writeNext, added = 0;
@@ -977,12 +1002,14 @@ function finishSession() {
   if (a.pos) p.pos[run.lang] = a.pos;
   if (a.writeNext != null) p.writeNext = a.writeNext;
   if (a.script != null) p.script = Math.max(p.script, a.script);
+  if (a.abc != null) p.abc[run.lang] = Math.max(p.abc[run.lang] || 0, a.abc);
   const t = dayKey();
   if (!p.days.some(x => x.d === t && x.l === run.lang)) p.days.push({d: t, l: run.lang});
   p.days = p.days.slice(-180);
   p.lastLang = run.lang;
   p.sessions[run.lang] = (p.sessions[run.lang] || 0) + 1;
   store.saveProfile();
+  ensureDrafts();
 }
 function next() { dict.stop(); run.i++; render(); window.scrollTo(0, 0); }
 function gradeRow(id) {
@@ -1062,6 +1089,20 @@ function renderSession() {
     };
   } else if (st.type === 'recall') {
     const r = renderRecall(st, it, L); html = r.html; bind = r.bind;
+  } else if (st.type === 'abc') {
+    const R = ABC[run.lang][st.row];
+    html = `<div class="kicker">Alphabet · row ${st.row + 1} of ${ABC[run.lang].length}</div><h1>${esc(R.title)}</h1>
+      ${st.row === 0 ? `<div class="trick"><span class="kicker">The pattern</span><p>${esc(ABC_INTRO)}</p></div>` : ''}
+      <div class="rule"><span class="kicker">This row</span><p lang="${run.lang}" style="font-size:30px;letter-spacing:4px">${R.letters.map(l => esc(l.t)).join(' ')}</p><p class="small">${esc(R.trick)}</p></div>
+      <p class="small mute">Tap each letter to hear it. Rows you haven't reached yet are faded.</p>${abcGrid(run.lang, {upto: st.row + 1, hl: st.row})}
+      <div class="row"><button class="btn ghost" id="abcPlay">${ICON} Play row</button><button class="btn big" id="nx">Continue</button></div>`;
+    bind = () => { bindAbcGrid(run.lang); document.getElementById('nx').onclick = next; document.getElementById('abcPlay').onclick = () => speech.say(R.letters.map(l => l.t).join(', '), run.lang).catch(() => {}); };
+  } else if (st.type === 'abcOrder') {
+    html = abcOrderHTML(run.lang, st.row);
+    bind = () => bindAbcOrder(run.lang, st.row, next);
+  } else if (st.type === 'abcNext') {
+    html = abcNextHTML(run.lang, st.q);
+    bind = () => bindAbcNext(run.lang, st.q, next);
   } else if (st.type === 'pattern') {
     const p = it;
     html = `<div class="kicker">New grammar pattern${p.unit ? ` · unit ${unitNo(p)}` : ''}</div><h1>${esc(p.title)}</h1>${patternCard(p)}
@@ -1251,7 +1292,7 @@ function stats(lang) {
   const units = C[lang].units;
   const p = S.profile.pos[lang];
   const done = units.filter((u, i) => i < p.u || S.profile.known.includes(u.id)).length;
-  return {learned: ids.length, due, done, total: units.length};
+  return {learned: ids.length, due, done, total: C[lang].syllabus.length};
 }
 function renderHome() {
   const tl = todayLang();
@@ -1285,35 +1326,227 @@ function renderHome() {
       <p class="small mute" style="margin-top:8px"><span style="color:var(--hi)">■</span> Hindi <span style="color:var(--gu)">■</span> Gujarati</p></div>
   </div>
   <h2>Also</h2>
-  <div class="row"><a class="btn ghost" href="#speak">Make your own sentences</a><a class="btn ghost" href="#write">Free writing practice</a><a class="btn ghost" href="#family">Ask family to check lessons</a><a class="btn ghost" href="#course">Browse all units</a></div>`;
+  <div class="row"><a class="btn ghost" href="#speak">Make your own sentences</a><a class="btn ghost" href="#write">Free writing practice</a><a class="btn ghost" href="#family">Ask family to check lessons</a><a class="btn ghost" href="#course">See your roadmap</a><a class="btn ghost" href="#abc">Alphabet</a><a class="btn ghost" href="#rules">Grammar rules</a></div>`;
   document.getElementById('start').onclick = () => { override = null; startSession(lang); };
   document.getElementById('swap').onclick = () => { override = other(lang); renderHome(); };
 }
 
-// ---------- course ----------
-let courseLang = null;
+// ---------- the alphabet in order ----------
+const toGu = s => [...s].map(ch => { const c = ch.codePointAt(0); return c >= 0x900 && c <= 0x97F ? String.fromCodePoint(c + 0x180) : ch; }).join('');
+const ABC = {hi: [], gu: []};
+function buildAlphabet() {
+  for (const lang of ['hi', 'gu']) ABC[lang] = C.alphabet.map(([title, trick, ls]) => ({
+    title: lang === 'gu' ? toGu(title) : title, trick: lang === 'gu' ? toGu(trick) : trick,
+    letters: ls.filter(l => !l[2] || l[2] === lang).map(l => ({t: lang === 'gu' ? toGu(l[0]) : l[0], dev: l[0], sound: l[1]}))
+  }));
+}
+const abcSeq = (lang, rows) => ABC[lang].slice(0, rows).flatMap(r => r.letters);
+const COLS = ['plain', '+ air', 'voiced', 'voiced + air', 'nasal'];
+// The whole alphabet as a grid. upto: rows learned (later rows are faded); hl: a row to highlight.
+function abcGrid(lang, {upto = 99, hl = -1} = {}) {
+  const R = ABC[lang];
+  const cell = l => `<button class="abcL" data-abc="${esc(l.t)}" lang="${lang}"><span>${esc(l.t)}</span><small>${lang === 'gu' ? esc(l.dev) + ' · ' : ''}${esc(l.sound)}</small></button>`;
+  const row = (r, i) => `<div class="abcRow ${i === hl ? 'hl' : ''} ${i >= upto ? 'later' : ''}"><div class="abcT">${i + 1}. ${esc(r.title)}</div><div class="abcLs">${r.letters.map(cell).join('')}</div></div>`;
+  return `<div class="abc">${row(R[0], 0)}
+    <div class="abcCols"><span></span>${COLS.map(c => `<span>${c}</span>`).join('')}</div>
+    ${R.slice(1, 6).map((r, k) => row(r, k + 1)).join('')}
+    ${R.slice(6).map((r, k) => row(r, k + 6)).join('')}</div>`;
+}
+function bindAbcGrid(lang) {
+  app.querySelectorAll('[data-abc]').forEach(b => b.onclick = () => speech.say(b.dataset.abc, lang).catch(() => {}));
+}
+// Put a row of letters in order by tapping them.
+function abcOrderHTML(lang, row, {label = 'Alphabet order'} = {}) {
+  return `<div class="kicker">${esc(label)}</div><h2 style="margin-top:0">${esc(ABC[lang][row].title)}</h2>
+    <p class="mute">Tap the letters in alphabet order.</p>
+    <div class="tiles ans" id="aAns"></div><div class="tiles" id="aBank"></div>
+    <div id="aOut" class="ai" hidden></div>
+    <div class="row"><button class="btn ghost" id="aClear">Start again</button><button class="btn big" id="aNext" hidden>Next</button></div>`;
+}
+function bindAbcOrder(lang, row, onNext) {
+  const ls = ABC[lang][row].letters;
+  const tiles = shuffle(ls.map((l, k) => ({...l, k})));
+  let chosen = [], mistakes = 0;
+  const ans = document.getElementById('aAns'), bank = document.getElementById('aBank');
+  const btn = t => `<button class="tile" data-k="${t.k}"><span lang="${lang}">${esc(t.t)}</span><small>${esc(t.sound)}</small></button>`;
+  const draw = () => { ans.innerHTML = chosen.map(k => btn(ls[k] && {...ls[k], k})).join('') || '<span class="small mute">Tap the first letter</span>'; bank.innerHTML = tiles.filter(t => !chosen.includes(t.k)).map(btn).join(''); };
+  bank.onclick = e => {
+    const b = e.target.closest('[data-k]'); if (!b) return;
+    const k = +b.dataset.k;
+    if (k !== chosen.length) { mistakes++; b.classList.add('wrong'); setTimeout(() => b.classList.remove('wrong'), 500); toast(`Not yet. What comes after ${chosen.length ? ls[chosen.length - 1].t : 'the start'}?`); return; }
+    chosen.push(k); speech.say(ls[k].t, lang).catch(() => {}); draw();
+    if (chosen.length === ls.length) {
+      const out = document.getElementById('aOut'); out.hidden = false;
+      out.innerHTML = `<b class="verdict ${mistakes ? 'mid' : 'ok'}">${mistakes ? `Done, with ${mistakes} slip${mistakes > 1 ? 's' : ''}.` : 'Perfect order!'}</b><div class="note small">${esc(ABC[lang][row].trick)}</div>`;
+      const nx = document.getElementById('aNext'); nx.hidden = false; nx.onclick = onNext;
+      document.getElementById('aClear').hidden = true;
+    }
+  };
+  document.getElementById('aClear').onclick = () => { chosen = []; draw(); };
+  draw();
+}
+// "What comes after X?"
+function abcNextQ(lang, rows) {
+  const seq = abcSeq(lang, rows);
+  const i = Math.floor(Math.random() * (seq.length - 1));
+  const right = seq[i + 1];
+  const wrong = shuffle(seq.filter((l, j) => j !== i + 1 && j !== i)).slice(0, 3);
+  return {at: seq[i], right, opts: shuffle([right, ...wrong])};
+}
+function abcNextHTML(lang, q, label = 'Alphabet order') {
+  return `<div class="kicker">${esc(label)}</div><p class="mute">Which letter comes next?</p>
+    <div class="row" style="align-items:center"><span class="huge" lang="${lang}" style="font-size:64px">${esc(q.at.t)}</span><span class="mute" style="font-size:40px">→ ?</span></div>
+    <div class="opts" id="aq">${q.opts.map((o, i) => `<button data-c="${i}" lang="${lang}" style="font-size:30px">${esc(o.t)} <small class="mute" style="font-size:14px">${esc(o.sound)}</small></button>`).join('')}</div>
+    <div class="row"><button class="btn big" id="aNext" hidden>Next</button></div>`;
+}
+function bindAbcNext(lang, q, onNext) {
+  document.querySelectorAll('#aq [data-c]').forEach(b => b.onclick = () => {
+    const ok = q.opts[+b.dataset.c] === q.right;
+    document.querySelectorAll('#aq [data-c]').forEach(x => { x.disabled = true; if (q.opts[+x.dataset.c] === q.right) x.classList.add('right'); });
+    if (!ok) b.classList.add('wrong');
+    speech.say(q.at.t + ', ' + q.right.t, lang).catch(() => {});
+    const nx = document.getElementById('aNext'); nx.hidden = false; nx.onclick = onNext;
+  });
+}
+const ABC_INTRO = 'The pattern: the letters are ordered by where they are made in your mouth, from the throat to the lips. Vowels come first. Then a 5 × 5 grid: each row is one place in the mouth, and every row goes plain → with a puff of air → voiced → voiced with air → nasal (क ख ग घ ङ). Learn one row and you know the shape of all five.';
+let ab = {lang: null, mode: null, q: null, row: 0};
+function renderAbc() {
+  const lang = ab.lang || override || todayLang().lang;
+  document.body.dataset.lang = lang;
+  SAY.length = 0;
+  const learned = S.profile.abc[lang] || 0;
+  const tabs = `<div class="tabs" role="group" aria-label="Language">${['hi', 'gu'].map(l => `<button data-l="${l}" aria-pressed="${l === lang}">${LANG[l].name}</button>`).join('')}</div>`;
+  let practice = `<div class="row"><button class="btn" id="abNext">What comes next?</button><button class="btn ghost" id="abRow">Put a row in order</button></div>`;
+  if (ab.mode === 'next') practice = `<section class="stage" style="min-height:0">${abcNextHTML(lang, ab.q, 'Practice')}</section>`;
+  if (ab.mode === 'row') practice = `<section class="stage" style="min-height:0">${abcOrderHTML(lang, ab.row, {label: 'Practice'})}</section>`;
+  app.innerHTML = `<h1>Alphabet</h1>${tabs}
+    <div class="trick"><span class="kicker">The trick</span><p>${esc(ABC_INTRO)}</p>${lang === 'gu' ? '<p class="small">Gujarati uses exactly the same order as Hindi. The small Devanagari letter under each one is its twin. ળ comes after હ.</p>' : ''}</div>
+    <p class="small mute">${learned >= ABC[lang].length ? 'You have learned every row in your sessions.' : `Learned in your sessions: ${learned} of ${ABC[lang].length} rows.${lang === 'gu' && S.profile.script < C.gu.script.length ? ' Gujarati rows start once you finish the script lessons.' : ''}`} Tap any letter to hear it.</p>
+    ${abcGrid(lang)}<h2>Practise</h2>${practice}`;
+  bindAbcGrid(lang);
+  app.querySelectorAll('[data-l]').forEach(b => b.onclick = () => { ab = {lang: b.dataset.l, mode: null}; renderAbc(); });
+  const again = m => () => { ab.mode = m; if (m === 'next') ab.q = abcNextQ(lang, ABC[lang].length); else ab.row = Math.floor(Math.random() * ABC[lang].length); renderAbc(); document.querySelector('.stage').scrollIntoView({block: 'center'}); };
+  const nb = document.getElementById('abNext'); if (nb) nb.onclick = again('next');
+  const rb = document.getElementById('abRow'); if (rb) rb.onclick = again('row');
+  if (ab.mode === 'next') { bindAbcNext(lang, ab.q, again('next')); document.getElementById('aNext').textContent = 'Another'; }
+  if (ab.mode === 'row') { bindAbcOrder(lang, ab.row, again('row')); document.getElementById('aNext').textContent = 'Another row'; }
+}
+
+// ---------- Claude drafts the planned units ----------
+const drafting = {};
+function unitPrompt(lang, idx) {
+  const s = C[lang].syllabus[idx], L = LANG[lang].name, O = LANG[other(lang)].name;
+  const u0 = C[lang].units[Math.min(1, C[lang].units.length - 1)];
+  const sample = JSON.stringify({dialogue: u0.dialogue.slice(0, 2), phrases: u0.phrases.slice(0, 2)});
+  const prev = C[lang].units.slice(-4).map(u => u.title).join('; ');
+  return `You are writing unit ${idx + 1} of a ${L} course. The learner wants to sound natural: teach what people really say to family and friends, not textbook-formal language. Label registers honestly. ${lang === 'gu' ? 'The learner reads Devanagari, speaks some Hindi and is still getting used to Gujarati script, so keep sentences short.' : 'The learner reads Devanagari and speaks intermediate Hindi.'}
+Unit plan. Title: "${s.title}". Level: ${s.level}. Goal: the learner can ${s.can.charAt(0).toLowerCase() + s.can.slice(1)}. Theme: ${s.theme}. Grammar pattern: ${s.pattern}.
+Earlier units: ${prev}. Don't repeat their phrases.
+Write:
+- scene: one sentence setting the scene.
+- dialogue: 8 to 10 lines between named people (Indian names), realistic and natural for the level.
+- notes: 2 or 3 short notes on how things work (usage, culture, pronunciation). The grammar pattern is taught separately, so notes cover other things.
+- phrases: 8 useful phrases from the dialogue or the theme. Register is one of casual, friendly, polite, formal, filmy, poetic, devotional. The note says when to use it.
+- pattern: the grammar pattern, with the rule as a short formula, a memory trick, 3 examples and 4 drills. In each drill the learner changes a starting sentence by applying the rule; give 2 wrong answers that a learner who misapplies the rule would write. compare: the same idea in ${O}, in one sentence (write ${O} words in ${O} script).
+Script: ${scriptName(lang)}. Romanize in the same style as these rows from the course: ${sample}
+Return only JSON: {"scene":"","dialogue":[["who","script","romanization","English"]],"notes":[["title","body"]],"phrases":[["script","romanization","English","register","note"]],"pattern":{"title":"","rule":"","trick":"","examples":[["script","romanization","English"]],"drills":[["instruction","starting sentence","answer","answer romanization","English meaning of answer",["wrong 1","wrong 2"],"starting sentence romanization"]],"compare":""}}`;
+}
+function cleanUnit(lang, idx, r) {
+  const s = C[lang].syllabus[idx];
+  const strs = (a, n) => Array.isArray(a) && a.length >= n && a.slice(0, n).every(x => typeof x === 'string' && x.trim());
+  const dialogue = (r.dialogue || []).filter(x => strs(x, 4)).map(x => x.slice(0, 4).map(String));
+  const phrases = (r.phrases || []).filter(x => strs(x, 3)).map(x => [x[0], x[1], x[2], String(x[3] || 'friendly'), String(x[4] || '')]);
+  if (dialogue.length < 4 || phrases.length < 4) throw new Error('bad unit');
+  const unit = {title: s.title, level: s.level, scene: String(r.scene || ''), dialogue, notes: (r.notes || []).filter(x => strs(x, 2)).map(x => [x[0], x[1]]), phrases, drafted: true, at: Date.now()};
+  const p = r.pattern;
+  if (p && p.rule && Array.isArray(p.drills)) {
+    const drills = p.drills.filter(d => strs(d, 5)).map(d => [d[0], d[1], d[2], d[3], d[4], (Array.isArray(d[5]) ? d[5] : []).map(String).filter(w => w && w !== d[2]).slice(0, 3), String(d[6] || '')]);
+    if (drills.length >= 2) unit.pattern = {title: String(p.title || s.pattern), rule: String(p.rule), trick: String(p.trick || ''), examples: (p.examples || []).filter(x => strs(x, 3)).map(x => x.slice(0, 3)), drills, compare: p.compare ? {lang: other(lang), text: String(p.compare)} : null};
+  }
+  return unit;
+}
+async function draftUnit(lang, quiet) {
+  const idx = C[lang].units.length;
+  if (!ai.s || drafting[lang] || idx >= C[lang].syllabus.length) return;
+  drafting[lang] = true;
+  if (route() === 'course') renderCourse();
+  try {
+    let unit = null;
+    for (let tries = 0; tries < 2 && !unit; tries++) { try { unit = cleanUnit(lang, idx, await askJSON(unitPrompt(lang, idx))); } catch (e) { if (e && e.code === 'rate_limited') throw e; } }
+    if (!unit) throw new Error('bad');
+    if (C[lang].units.length !== idx) return;
+    S.drafts[lang + '_' + idx] = unit;
+    store.saveDraft(lang + '_' + idx);
+    registerUnit(lang, unit, idx, true);
+    if (!quiet) toast(`Claude wrote your next ${LANG[lang].name} unit: ${unit.title}`);
+  } catch (e) {
+    if (!quiet) toast(e && e.code === 'rate_limited' ? 'Claude is busy. The next unit will be written later.' : 'Claude could not write the next unit just now.');
+  } finally { drafting[lang] = false; if (route() === 'course') renderCourse(); }
+}
+// Keep the next unit written ahead of time, so a session never runs out.
+function ensureDrafts() {
+  for (const lang of ['hi', 'gu']) if (S.profile.pos[lang].u >= C[lang].units.length - 1) draftUnit(lang, true);
+}
+
+// ---------- roadmap ----------
+const LEVELS = {A1: 'Basics', A2: 'Getting comfortable', B1: 'Everyday conversations', B2: 'Real-world fluency', C1: 'Advanced and nuanced'};
+let courseLang = null, openNode = null;
+function unitDetail(u, lang) {
+  return `<p class="mute">${esc(u.scene)}</p>
+    ${u.drafted ? '<p class="small"><span class="pill">Drafted by Claude</span> Not checked by family yet. <a href="#family">Ask family to check it</a>.</p>' : ''}
+    <div class="lines">${u.lines.map(l => `<div class="line">${sayBtn(l.t, lang)}<div class="who">${esc(l.who)}</div><div class="t" lang="${lang}">${esc(l.t)}</div><div class="tr">${esc(l.tr)}</div><div class="en">${esc(l.en)}</div>${famHTML(l.id)}</div>`).join('')}</div>
+    ${u.notes.map(n => `<div class="note" style="margin-top:10px"><b>${esc(n[0])}.</b> ${esc(n[1])}</div>`).join('')}
+    ${PATTERNS[lang].filter(x => x.unit === u.id).map(x => `<p class="small">Grammar pattern: <a href="#rules">${esc(x.title)}</a>${S.cards[x.id] ? ' ✓' : ''}</p>`).join('')}
+    <h3>Phrases</h3><div class="lines">${u.cards.map(c => `<div class="line">${sayBtn(c.t, lang)}<div class="t" lang="${lang}">${esc(c.t)} ${regTag(c.reg)}</div><div class="tr">${esc(c.tr)}</div><div class="en">${esc(c.en)}${c.note ? ` <span class="small mute">· ${esc(c.note)}</span>` : ''}</div>${famHTML(c.id)}</div>`).join('')}</div>`;
+}
 function renderCourse() {
   const lang = courseLang || (override || todayLang().lang);
   document.body.dataset.lang = lang;
   SAY.length = 0;
-  const p = S.profile.pos[lang];
+  const p = S.profile.pos[lang], syl = C[lang].syllabus, units = C[lang].units;
   const tabs = `<div class="tabs" role="group" aria-label="Language">${['hi', 'gu'].map(l => `<button data-l="${l}" aria-pressed="${l === lang}">${LANG[l].name}</button>`).join('')}</div>`;
-  const unitHTML = (u, i) => {
-    const known = S.profile.known.includes(u.id), done = i < p.u, now = i === p.u;
-    const st = known ? '<span class="st done">Already knew</span>' : done ? '<span class="st done">Done</span>' : now ? '<span class="st now">Up next</span>' : '<span class="st">Later</span>';
-    return `<details class="unit"><summary><span class="pill">${esc(u.level)}</span><b>${i + 1}. ${esc(u.title)}</b>${st}</summary><div class="body">
-      <p class="mute">${esc(u.scene)}</p>
-      <div class="lines">${u.lines.map(l => `<div class="line">${sayBtn(l.t, lang)}<div class="who">${esc(l.who)}</div><div class="t" lang="${lang}">${esc(l.t)}</div><div class="tr">${esc(l.tr)}</div><div class="en">${esc(l.en)}</div>${famHTML(l.id)}</div>`).join('')}</div>
-      ${u.notes.map(n => `<div class="note" style="margin-top:10px"><b>${esc(n[0])}.</b> ${esc(n[1])}</div>`).join('')}
-      ${PATTERNS[lang].filter(x => x.unit === u.id).map(x => `<p class="small">Grammar pattern: <a href="#rules">${esc(x.title)}</a>${S.cards[x.id] ? ' ✓' : ''}</p>`).join('')}
-      <h3>Phrases</h3><div class="lines">${u.cards.map(c => `<div class="line">${sayBtn(c.t, lang)}<div class="t" lang="${lang}">${esc(c.t)} ${regTag(c.reg)}</div><div class="tr">${esc(c.tr)}</div><div class="en">${esc(c.en)}${c.note ? ` <span class="small mute">· ${esc(c.note)}</span>` : ''}</div>${famHTML(c.id)}</div>`).join('')}</div>
-    </div></details>`;
-  };
-  const script = lang === 'gu' ? `<h2>Script</h2><div class="units">${C.gu.script.map((L, i) => `<details class="unit"><summary><b>${i + 1}. ${esc(L.title)}</b>${i < S.profile.script ? '<span class="st done">Done</span>' : i === S.profile.script ? '<span class="st now">Up next</span>' : '<span class="st">Later</span>'}</summary><div class="body"><p>${esc(L.note)}</p><div class="letters">${L.items.map(x => `<button class="letter" data-ex="${esc(x.id)}"><span class="g gu" lang="gu">${esc(x.t)}</span><span class="d">= ${esc(x.dev)} <span class="mute">${esc(x.sound)}</span></span><span class="gu" lang="gu">${esc(x.ex)}</span><span class="small mute">${esc(x.extr)}, ${esc(x.exen)}</span></button>`).join('')}</div></div></details>`).join('')}</div><h2>Speaking units</h2>` : '<h2>Units</h2>';
-  app.innerHTML = `<h1>Course</h1>${tabs}${script}<div class="units">${C[lang].units.map(unitHTML).join('')}</div>
-    <p class="small mute" style="margin-top:20px">This is the Phase 1 course: ${C.hi.units.length} Hindi units (A2 to B1), ${C.hi.writing.length} Hindi writing drills, ${C.gu.script.length} Gujarati script lessons and ${C.gu.units.length} Gujarati speaking units. Later phases add more units, up to advanced.</p>`;
-  app.querySelectorAll('[data-l]').forEach(b => b.onclick = () => { courseLang = b.dataset.l; renderCourse(); });
+  const state = i => (i < p.u || (units[i] && S.profile.known.includes(units[i].id))) ? 'done' : i === p.u ? 'now' : 'later';
+  const nodes = [];
+  // Script and alphabet come first.
+  const abcN = S.profile.abc[lang] || 0, abcT = ABC[lang].length;
+  if (lang === 'gu') {
+    C.gu.script.forEach((L, i) => nodes.push({key: 's' + i, level: 'A1', sec: 'Script', icon: toGu('क'), title: `Script ${i + 1}: ${L.title}`, can: 'Read and write: ' + L.items.map(x => x.t).join(' '), st: i < S.profile.script ? 'done' : i === S.profile.script ? 'now' : 'later',
+      body: `<p>${esc(L.note)}</p><div class="letters">${L.items.map(x => `<button class="letter" data-ex="${esc(x.id)}"><span class="g gu" lang="gu">${esc(x.t)}</span><span class="d">= ${esc(x.dev)} <span class="mute">${esc(x.sound)}</span></span><span class="gu" lang="gu">${esc(x.ex)}</span><span class="small mute">${esc(x.extr)}, ${esc(x.exen)}</span></button>`).join('')}</div>`}));
+  }
+  nodes.push({key: 'abc', level: lang === 'gu' ? 'A1' : 'A2', sec: lang === 'gu' ? 'Script' : null, icon: lang === 'gu' ? 'અ' : 'अ', title: 'The alphabet in order', can: `Say the alphabet in order and know the 5 × 5 grid (${abcN} of ${abcT} rows)`, st: abcN >= abcT ? 'done' : (lang === 'hi' || S.profile.script >= C.gu.script.length) ? 'now' : 'later', body: `<p>One row per session. <a href="#abc">Open the alphabet page</a> to see the whole grid and practise.</p>`});
+  syl.forEach((s, i) => {
+    const u = units[i], st = state(i);
+    let body;
+    if (u) body = unitDetail(u, lang);
+    else if (drafting[lang] && i === units.length) body = '<p class="mute">Claude is writing this unit now…</p>';
+    else body = `<p class="mute">Planned. Claude writes this unit from the plan when you get close, and family can check it.</p><p class="small"><b>Grammar pattern:</b> ${esc(s.pattern)} · <b>Theme:</b> ${esc(s.theme)}</p>${ai.s && i === units.length ? '<button class="btn ghost" id="draftNow">Write it now</button>' : ''}`;
+    nodes.push({key: 'u' + i, level: s.level, num: i + 1, title: s.title, can: s.can, pattern: s.pattern, st, drafted: u && u.drafted, planned: !u, body});
+  });
+  const canNow = syl.filter((s, i) => state(i) === 'done'), nowU = syl[p.u], soon = syl.slice(p.u + 1, p.u + 4);
+  const summary = `<div class="grid2 rmSum">
+    <div class="panel"><h3>You can now</h3>${canNow.length ? `<ul>${canNow.slice(-4).map(s => `<li>${esc(s.can)}</li>`).join('')}</ul>${canNow.length > 4 ? `<p class="small mute">…and ${canNow.length - 4} more</p>` : ''}` : '<p class="small mute">Finish your first unit to start this list.</p>'}</div>
+    <div class="panel"><h3>Working on</h3>${nowU ? `<p><b>${esc(nowU.title)}</b></p><p class="small">${esc(nowU.can)}</p>` : '<p>You have finished the course!</p>'}</div>
+    <div class="panel"><h3>Coming up</h3><ul>${soon.map(s => `<li>${esc(s.can)}</li>`).join('') || '<li>The end of the course</li>'}</ul></div></div>`;
+  const done = syl.filter((s, i) => state(i) === 'done').length;
+  let html = '', lastSec = '';
+  const SH = [0, 36, 56, 36, 0, -36, -56, -36];
+  nodes.forEach((n, k) => {
+    const sec = n.sec || n.level;
+    if (sec !== lastSec) { lastSec = sec; html += `<h2 class="rmSec">${n.sec ? esc(n.sec) : `${n.level} · ${LEVELS[n.level]}`}</h2>`; }
+    const open = openNode === n.key;
+    html += `<div class="node ${n.st}${n.planned ? ' planned' : ''}" style="--sh:${SH[k % 8]}px">
+      <button class="dot" data-node="${n.key}" aria-expanded="${open}" aria-label="${esc(n.title)}">${n.st === 'done' ? '✓' : n.icon ? `<span lang="${lang}">${esc(n.icon)}</span>` : n.num}</button>
+      <div class="nodeT"><b>${esc(n.title)}</b>${n.st === 'now' ? ' <span class="st now">You are here</span>' : ''}${n.drafted ? ' <span class="pill">Claude draft</span>' : ''}<div class="small">${esc(n.can)}</div>${n.pattern ? `<div class="small mute">Pattern: ${esc(n.pattern)}</div>` : ''}</div>
+    </div>${open ? `<div class="nodeBody panel">${n.body}</div>` : ''}`;
+  });
+  app.innerHTML = `<h1>Roadmap</h1>${tabs}
+    <p class="small mute">${LANG[lang].name}: ${done} of ${syl.length} units done. Tap any step to see what's in it.</p>
+    <div class="bar ${lang}"><i style="width:${done / syl.length * 100}%"></i></div>
+    ${summary}<div class="path">${html}</div>`;
+  app.querySelectorAll('[data-l]').forEach(b => b.onclick = () => { courseLang = b.dataset.l; openNode = null; renderCourse(); });
+  app.querySelectorAll('[data-node]').forEach(b => b.onclick = () => { openNode = openNode === b.dataset.node ? null : b.dataset.node; renderCourse(); });
   app.querySelectorAll('[data-ex]').forEach(b => b.onclick = () => speech.say(ITEMS[b.dataset.ex].ex, 'gu'));
+  const dn = document.getElementById('draftNow'); if (dn) dn.onclick = () => draftUnit(lang);
 }
 
 // ---------- free writing ----------
@@ -1456,6 +1689,7 @@ function render() {
   if (r === 'write') return renderWrite();
   if (r === 'speak') return renderSpeak();
   if (r === 'rules') return renderRules();
+  if (r === 'abc') return renderAbc();
   if (r === 'family') return renderFamily();
   if (r === 'settings') return renderSettings();
   renderHome();
@@ -1465,6 +1699,8 @@ addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
 async function start(saved) {
   buildRegistry();
   await Promise.all([store.init(), speech.init(), ai.init(), dict.init()]);
+  registerDrafts();
+  ensureDrafts();
   if (saved && saved.run) run = saved.run;
   if (saved && saved.pl) pl = saved.pl;
   const h = window.claude && window.claude.hot;

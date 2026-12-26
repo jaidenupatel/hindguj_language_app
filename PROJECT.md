@@ -20,10 +20,11 @@ Read this first in any new session working on Rozana.
 A claude.ai artifact app (no build step). Files:
 - `index.html`: shell and all CSS.
 - `content.js`: all course content (`window.BH`). Phrase rows are `[script, romanization, English, register, note]`.
+- `syllabus.js`: the whole course plan, beginner to advanced (40 Hindi units A2–C1, 30 Gujarati units A1–C1). Each entry: level, title, `can` (the goal), `pattern`, `theme`. The first entries match the hand-written units in `content.js`, in order. It also holds `BH.alphabet`, the alphabet in order (rows of `[letter, sound]`); Gujarati letters are made from these by adding 0x180.
 - `patterns.js`: grammar patterns (`window.BH.hi.patterns`, `window.BH.gu.patterns`). Each has a title, rule, trick, examples, an optional `compare` with the other language, and drills `[instruction, given, answer, romanization, English, [wrong answers], given romanization]`. A pattern with `unit` unlocks when that unit is reached; one without is a core pattern. List order is teaching order.
 - `app.js`: everything else, in plain script.
 
-The code lives in the GitHub repo `jaidenupatel/hindguj_language_app` (branch `main`, no PRs needed). The live app is a claude.ai artifact with slug `8daa8e8c-ce60-4d5c-aaef-ca0a1e7ef2e4`. After changing code, commit and push, then update the artifact with `publish_files` (index.html, app.js, content.js, patterns.js, PROJECT.md). It's published from these files with `publish_files`, and its capabilities are db, user, sample (with images), tts and dictation.
+The code lives in the GitHub repo `jaidenupatel/hindguj_language_app` (branch `main`, no PRs needed). The live app is a claude.ai artifact with slug `8daa8e8c-ce60-4d5c-aaef-ca0a1e7ef2e4`. After changing code, commit and push, then update the artifact with `publish_files` (index.html, app.js, content.js, patterns.js, syllabus.js, PROJECT.md). It's published from these files with `publish_files`, and its capabilities are db, user, sample (with images), tts and dictation.
 
 **Data** (artifact db, private per user under `data/users/<id>/`):
 - `profile`: placement results, known units, position in each course, script lesson, writing drill index, practice days, voice settings.
@@ -68,6 +69,20 @@ The Sentences page offers all three levels and marks the recommended one.
 - Family review
 - Settings
 
+**How the whole course gets taught:**
+- `syllabus.js` plans every unit. Hand-written units (`content.js`) come first, with ids like `hi-u3`.
+- When the learner is on the last written unit, Claude drafts the next planned unit in the background from its plan, in the same format as `content.js` plus a grammar pattern. Drafted units have ids like `hi-d11`. They're saved per user (`u_<lang>_<index>` docs, stored as JSON strings, or localStorage) and labelled "Drafted by Claude" until family checks them on the Family review page. The roadmap also has a "Write it now" button for the next planned unit.
+- To replace drafts with hand-written units, append them to `content.js`. Drafts only fill in after the written units. A learner who already passed a drafted unit keeps their place.
+
+**Roadmap** (the `#course` route): a Duolingo-style path per language, grouped by level. It shows the script lessons (Gujarati), the alphabet, and every syllabus unit as done, "You are here" or later/planned, with a summary of "You can now / Working on / Coming up". Tap a step to see its contents.
+
+**Alphabet:**
+- Sessions teach one row of the alphabet order at a time: a row card showing the whole grid, then putting the row in order, then a "What comes next?" question. The trick: rows go from the throat to the lips, and every row of the 5 × 5 grid goes plain → +air → voiced → voiced+air → nasal.
+- Gujarati rows start after the script lessons. The Alphabet page shows the grid any time, with practice.
+- Progress is stored in `profile.abc`.
+
+**Writing check:** the image sent to Claude is cropped to the writing and redrawn with thick, even strokes. Claude is told to assume the intended word and to accept it if a native reader would agree the letters are right. A missing or crooked top line, wobbly or uneven letters never count. Only a swapped, missing or misplaced letter or sign gives "Nearly there".
+
 **Grammar patterns** (started in Phase 2):
 - Each session teaches at most one new pattern: the first unlearned one in list order whose unit has been reached. A unit's pattern comes right after that unit's notes; core patterns come after the day's new material.
 - A new pattern is a lesson card (rule, trick, examples, Hindi ↔ Gujarati comparison) followed by 2 drills. The second drill schedules the pattern as an FSRS card.
@@ -90,6 +105,7 @@ The Sentences page offers all three levels and marks the recommended one.
   Also 30 writing drills and a 14-question placement check.
 - **Gujarati:** 9 script lessons, taught through Devanagari, and 3 speaking units (greetings, છે/નથી, મને). Also a 7-question placement check.
 - **Grammar patterns:** 14 Hindi (one per unit, plus gender endings, the tense ladder, oblique case and questions) and 4 Gujarati (તમે/તું endings, three genders, છે/નથી, મને/મારે).
+- **Planned themes** (in `syllabus.js`): cricket commentary, Bollywood songs, bhajans and ghazals, festivals, temple visits and religion, the epics, idioms and proverbs, regional speech, and formal register.
 - **All content was written by Claude**, so it needs native-speaker review, especially the Gujarati.
 
 ## Roadmap
