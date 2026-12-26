@@ -35,6 +35,7 @@ function buildRegistry() {
     L.items = L.letters.map((r, i) => ({id: 'gu-s' + li + '-' + i, lang: 'gu', t: r[0], dev: r[1], sound: r[2], ex: r[3], extr: r[4], exen: r[5], kind: 'letter', lesson: li}));
     for (const x of L.items) ITEMS[x.id] = x;
   });
+  buildPatterns();
 }
 
 // ---------- state + storage ----------
@@ -619,6 +620,175 @@ function renderSpeak() {
   }
 }
 
+// ---------- grammar patterns: rule + trick + drills ----------
+const PATTERNS = {hi: [], gu: []};
+function buildPatterns() {
+  for (const lang of ['hi', 'gu']) for (const p of (C[lang].patterns || [])) {
+    const it = {...p, lang, kind: 'pattern', t: p.title, en: p.rule,
+      drills: p.drills.map(d => ({instr: d[0], given: d[1], a: d[2], tr: d[3], en: d[4], wrong: d[5] || [], gtr: d[6] || ''}))};
+    ITEMS[p.id] = it; PATTERNS[lang].push(it);
+  }
+}
+const learnedPatterns = lang => PATTERNS[lang].filter(p => S.cards[p.id]);
+const unitNo = p => p.unit && UNITS[p.unit] ? UNITS[p.unit].index + 1 : 0;
+// The next pattern to teach: the first in course order that isn't learned yet and whose unit has been reached.
+function nextPattern(lang, reachedIndex) {
+  return PATTERNS[lang].find(p => !S.cards[p.id] && (!p.unit || UNITS[p.unit].index <= reachedIndex || S.profile.known.includes(p.unit)));
+}
+function patternCard(p, {full = true} = {}) {
+  const cmp = p.compare ? `<div class="cmp" data-l="${p.compare.lang}"><b>In ${LANG[p.compare.lang].name}:</b> ${esc(p.compare.text)}</div>` : '';
+  return `<div class="rule"><span class="kicker">The rule</span><p>${esc(p.rule)}</p></div>
+    <div class="trick"><span class="kicker">Trick</span><p>${esc(p.trick)}</p></div>
+    ${full ? `<div class="lines">${p.examples.map(e => `<div class="line">${sayBtn(e[0], p.lang)}<div class="t" lang="${p.lang}">${esc(e[0])}</div><div class="tr">${esc(e[1])}</div><div class="en">${esc(e[2])}</div></div>`).join('')}</div>${cmp}` : ''}`;
+}
+async function makeDrill(p) {
+  const L = LANG[p.lang].name;
+  const ex = p.drills.map(d => `${d.instr}: "${d.given}" → "${d.a}"`).join('; ');
+  const r = await askJSON(`Make ONE new practice drill for a learner of natural, everyday spoken ${L}. The grammar pattern: "${p.title}". Rule: ${p.rule}
+Example drills (make a different one, with different words): ${ex}.
+The learner changes a short starting sentence by applying the rule. Use common, natural words. Script: ${scriptName(p.lang)}. Give 2 wrong answers that a learner who misapplies THIS rule would write.
+Return only JSON: {"instr":"short instruction, e.g. Make it past","given":"starting sentence","a":"answer","tr":"romanization of answer","en":"English meaning of answer","wrong":["...","..."],"gtr":"romanization of the starting sentence"}`);
+  if (!r || !r.given || !r.a || !r.instr) throw new Error('bad');
+  return {instr: String(r.instr), given: String(r.given), a: String(r.a), tr: String(r.tr || ''), en: String(r.en || ''), wrong: (Array.isArray(r.wrong) ? r.wrong : []).map(String).filter(w => w !== r.a).slice(0, 3), gtr: String(r.gtr || ''), gen: true};
+}
+const normScript = s => String(s).normalize('NFC').replace(/[\s।.!?,…'"’]/g, '');
+const normRoman = s => String(s).toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z]/g, '');
+async function judgeDrill(p, d, ans) {
+  if (normScript(ans) === normScript(d.a) || (d.tr && normRoman(ans) === normRoman(d.tr))) return {verdict: 'correct', feedback: 'Exactly right.'};
+  if (d.wrong.some(w => normScript(w) === normScript(ans))) return {verdict: 'wrong', feedback: 'That is the classic slip this rule is about. Look at the answer and the rule below.'};
+  if (ai.s) {
+    try {
+      const r = await askJSON(`A ${LANG[p.lang].name} learner is practising the grammar pattern "${p.title}". Rule: ${p.rule}
+Task: ${d.instr}. Starting sentence: "${d.given}". Model answer: "${d.a}" (${d.tr}). Their answer, typed in ${scriptName(p.lang)} or English letters, or dictated, with possible spelling slips: "${ans}".
+"correct" if it applies the rule correctly and sounds natural (other correct wordings count; ignore spelling and romanization differences), "close" if the rule is applied right but there's another small slip, "wrong" if the rule is applied wrongly or not at all. Feedback: one or two short, kind sentences that point back to the rule, naming the exact word that shows it. Return only JSON: {"verdict":"correct|close|wrong","feedback":"..."}`);
+      if (r && r.verdict) return r;
+    } catch (e) { if (e && e.code === 'rate_limited') toast('Claude is busy, so this was checked more simply.'); }
+  }
+  const v = localJudge(ans, d.tr || d.a);
+  return {verdict: v === 'correct' ? 'close' : v, feedback: 'Compare with the answer below.'};
+}
+// A drill screen. graded: show the review buttons for the pattern; otherwise a Next button.
+function drillHTML(p, d, {label = 'Pattern drill', graded = false, nextLabel = 'Next'} = {}) {
+  return `<div class="kicker">${esc(label)} · ${esc(p.title)}</div>
+    <p class="en" style="font-size:22px;margin-bottom:4px">${esc(d.instr)}</p>
+    <div class="row">${sayBtn(d.given, p.lang)}<span class="big" lang="${p.lang}" style="font-size:30px">${esc(d.given)}</span></div>
+    ${d.gtr ? `<div class="tr">${esc(d.gtr)}</div>` : ''}
+    <div id="ansWrap">${answerBox(dict.d ? `Speak or type in ${LANG[p.lang].name}` : `Type in ${LANG[p.lang].name}`)}</div>
+    <p class="small mute">${scriptName(p.lang)} or English letters are both fine. Stuck? <button class="linkish" id="dRule">Show the rule</button></p>
+    <div id="dRuleOut" hidden>${patternCard(p, {full: false})}</div>
+    <div id="back" hidden><div class="row">${sayBtn(d.a, p.lang)}<span class="big" lang="${p.lang}" style="font-size:30px">${esc(d.a)}</span></div><div class="tr">${esc(d.tr)}</div><div class="en">${esc(d.en)}</div>
+      <div class="note small"><b>Rule:</b> ${esc(p.rule)}</div>${d.gen ? '<p class="small mute">Drill made by Claude.</p>' : ''}</div>
+    ${graded ? `<div id="gr" hidden>${gradeRow(p.id)}</div>` : `<div class="row"><button class="btn big" id="dNext" hidden>${esc(nextLabel)}</button></div>`}`;
+}
+function bindDrill(p, d, {graded = false, first = false, onNext = next} = {}) {
+  const input = document.getElementById('ansIn');
+  bindMic(document.getElementById('mic'), input, p.lang);
+  document.getElementById('dRule').onclick = () => { document.getElementById('dRuleOut').hidden = false; };
+  const reveal = g => {
+    dict.stop();
+    document.getElementById('ansBtns').hidden = true; document.getElementById('back').hidden = false;
+    input.disabled = true; document.getElementById('mic').hidden = true;
+    if (graded) { document.getElementById('gr').hidden = false; suggestGrade(g); }
+    else { const nx = document.getElementById('dNext'); nx.hidden = false; nx.onclick = onNext; }
+    speech.say(d.a, p.lang);
+  };
+  const check = async () => {
+    const ans = input.value.trim();
+    if (!ans) { toast('Say or type an answer first, or tap "Give me choices".'); input.focus(); return; }
+    const cb = document.getElementById('check'); cb.disabled = true; cb.textContent = 'Checking…';
+    const r = await judgeDrill(p, d, ans);
+    const [label, cls, g] = VERDICT[r.verdict] || VERDICT.close;
+    const j = document.getElementById('judge'); j.hidden = false;
+    j.innerHTML = `<b class="verdict ${cls}">${label}</b> ${esc(r.feedback || '')}`;
+    reveal(g);
+  };
+  document.getElementById('check').onclick = check;
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); check(); } });
+  document.getElementById('show').onclick = () => reveal(0);
+  document.getElementById('easier').onclick = () => {
+    dict.stop();
+    const box = document.getElementById('choices');
+    const opts = shuffle([d.a, ...d.wrong.slice(0, 3)]);
+    box.innerHTML = opts.map((o, i) => `<button data-c="${i}" lang="${p.lang}" style="font-size:24px">${esc(o)}</button>`).join('');
+    box.hidden = false; document.getElementById('ansBtns').hidden = true;
+    box.querySelectorAll('[data-c]').forEach(b => b.onclick = () => {
+      const ok = opts[+b.dataset.c] === d.a;
+      box.querySelectorAll('[data-c]').forEach(x => { x.disabled = true; if (opts[+x.dataset.c] === d.a) x.classList.add('right'); });
+      if (!ok) b.classList.add('wrong');
+      reveal(ok ? 2 : 1);
+    });
+  };
+  if (graded) bindGrades(p.id, first);
+}
+// "Which rule is this?": show a drill's before → after and pick the pattern behind it.
+function whichRuleStep(lang) {
+  const ps = shuffle(learnedPatterns(lang));
+  if (ps.length < 3) return null;
+  const p = ps[0], d = p.drills[Math.floor(Math.random() * p.drills.length)];
+  return {type: 'whichRule', id: p.id, d: p.drills.indexOf(d), opts: shuffle(ps.slice(0, 4).map(x => x.id))};
+}
+function whichRuleHTML(st) {
+  const p = ITEMS[st.id], d = p.drills[st.d];
+  return `<div class="kicker">Which rule is this?</div>
+    <p class="mute">What changed, and which pattern explains it?</p>
+    <div class="row">${sayBtn(d.given, p.lang)}<span lang="${p.lang}" style="font-size:24px">${esc(d.given)}</span></div>
+    <div class="mute" style="font-size:22px">↓</div>
+    <div class="row">${sayBtn(d.a, p.lang)}<span lang="${p.lang}" style="font-size:24px">${esc(d.a)}</span></div><div class="tr">${esc(d.tr)} · ${esc(d.en)}</div>
+    <div class="opts" id="wr">${st.opts.map(id => `<button data-p="${id}">${esc(ITEMS[id].title)}</button>`).join('')}</div>
+    <div id="wrOut" hidden><div class="note small"><b>${esc(p.title)}:</b> ${esc(p.rule)}</div></div>
+    <div class="row"><button class="btn big" id="nx" hidden>Next</button></div>`;
+}
+function bindWhichRule(st, onNext = next) {
+  document.getElementById('wr').querySelectorAll('[data-p]').forEach(b => b.onclick = () => {
+    const ok = b.dataset.p === st.id;
+    document.querySelectorAll('#wr [data-p]').forEach(x => { x.disabled = true; if (x.dataset.p === st.id) x.classList.add('right'); });
+    if (!ok) { b.classList.add('wrong'); const c = S.cards[st.id]; if (c) { S.cards[st.id] = {...c, due: Math.min(c.due, Date.now() + DAY)}; store.saveCard(st.id); } }
+    document.getElementById('wrOut').hidden = false;
+    const nx = document.getElementById('nx'); nx.hidden = false; nx.onclick = onNext;
+  });
+}
+// The Rules page: every pattern, a cheat sheet, with practice.
+let rp = {lang: null, open: null, k: 0, d: null, loading: false};
+function renderRules() {
+  const lang = rp.lang || override || todayLang().lang;
+  document.body.dataset.lang = lang;
+  SAY.length = 0;
+  const ps = PATTERNS[lang];
+  const n = learnedPatterns(lang).length;
+  const tabs = `<div class="tabs" role="group" aria-label="Language">${['hi', 'gu'].map(l => `<button data-l="${l}" aria-pressed="${l === lang}">${LANG[l].name}</button>`).join('')}</div>`;
+  const pat = p => {
+    const learned = !!S.cards[p.id], open = rp.open === p.id;
+    const st = learned ? '<span class="st done">Learned</span>' : p.unit ? `<span class="st">Unit ${unitNo(p)}</span>` : '<span class="st">Core</span>';
+    let practice = '';
+    if (open) {
+      if (rp.loading) practice = '<p class="mute">Claude is making a new drill…</p>';
+      else if (rp.d) practice = `<section class="stage" style="min-height:0">${drillHTML(p, rp.d, {label: 'Practice', nextLabel: 'Another drill'})}</section>`;
+      else practice = `<div class="row"><button class="btn" id="rpGo">Practise this rule</button></div>`;
+    }
+    return `<details class="unit" data-pid="${p.id}" ${open ? 'open' : ''}><summary><b>${esc(p.title)}</b>${st}</summary><div class="body">${open ? patternCard(p) + practice : ''}</div></details>`;
+  };
+  app.innerHTML = `<h1>Rules</h1><p>Your grammar cheat sheet. Each rule comes with a trick to remember it and drills to practise it. Rules are taught in your daily sessions, one at a time, and you can open any of them here early.</p>${tabs}
+    <p class="small mute">${n} of ${ps.length} ${LANG[lang].name} rules learned.</p><div class="units">${ps.map(pat).join('')}</div>`;
+  app.querySelectorAll('[data-l]').forEach(b => b.onclick = () => { rp = {lang: b.dataset.l, open: null, k: 0, d: null}; renderRules(); });
+  app.querySelectorAll('details[data-pid]').forEach(el => el.querySelector('summary').onclick = e => {
+    e.preventDefault();
+    const id = el.dataset.pid;
+    rp.open = rp.open === id ? null : id; rp.d = null; rp.k = 0;
+    renderRules();
+  });
+  const p = rp.open && ITEMS[rp.open];
+  if (!p) return;
+  const go = () => {
+    // Written drills first, then fresh ones from Claude.
+    if (rp.k < p.drills.length || !ai.s) { rp.d = p.drills[rp.k % p.drills.length]; rp.k++; renderRules(); return; }
+    rp.loading = true; rp.d = null; renderRules();
+    makeDrill(p).then(d => { rp.d = d; }).catch(() => { rp.d = p.drills[rp.k % p.drills.length]; toast('Claude could not make a drill, so here is a written one.'); })
+      .finally(() => { rp.loading = false; rp.k++; if (route() === 'rules') renderRules(); });
+  };
+  const gb = document.getElementById('rpGo'); if (gb) gb.onclick = go;
+  if (rp.d && !rp.loading) bindDrill(p, rp.d, {onNext: go});
+}
+
 // ---------- writing pad ----------
 function makePad(el, lang, guideText) {
   el.innerHTML = '<canvas class="g"></canvas><canvas class="d"></canvas>';
@@ -727,6 +897,10 @@ function dueIds(lang, cutoff, limit) {
 function reviewStep(id) {
   const it = ITEMS[id], c = S.cards[id] || {reps: 0};
   if (it.kind === 'write') return {type: 'write', id, grade: true};
+  if (it.kind === 'pattern') {
+    const r = c.reps || 0;
+    return (r >= it.drills.length && ai.s && r % 2 === 0) ? {type: 'drill', id, gen: true} : {type: 'drill', id, k: r % it.drills.length};
+  }
   if (it.kind === 'letter') return c.reps % 2 === 1 ? {type: 'write', id, grade: true} : {type: 'recall', id, mode: 'letter'};
   const r = c.reps || 0;
   // Once a phrase is familiar, reviews switch to fresh Claude-made sentences and to producing it yourself.
@@ -769,6 +943,17 @@ function buildSession(lang) {
     }
     adv.pos = nextUnitChunk('gu', steps, L < C.gu.script.length ? 3 : 4);
   }
+  const reached = Math.max(-1, ...steps.filter(s => s.unit || (s.id && ITEMS[s.id] && ITEMS[s.id].unit)).map(s => UNITS[s.unit || ITEMS[s.id].unit].index), S.profile.pos[lang].u - 1);
+  const np = nextPattern(lang, reached);
+  if (np) {
+    const ps = [{type: 'pattern', id: np.id}, {type: 'drill', id: np.id, k: 0}, {type: 'drill', id: np.id, k: 1, graded: true, first: true}];
+    let at = steps.findIndex(s => s.type === 'notes' && s.unit === np.unit);
+    if (at < 0) at = steps.findIndex(s => s.type === 'dialogue' && s.unit === np.unit);
+    if (at < 0) at = steps.length - 1;  // core patterns come after today's new material
+    steps.splice(at + 1, 0, ...ps);
+  }
+  const wq = whichRuleStep(lang);
+  if (wq) steps.push(wq);
   const lvl = sentenceLevel(lang);
   if (lvl >= 1) {
     const tc = shuffle(tileCandidates(lang).filter(p => !inSession.has(p.id)));
@@ -877,6 +1062,30 @@ function renderSession() {
     };
   } else if (st.type === 'recall') {
     const r = renderRecall(st, it, L); html = r.html; bind = r.bind;
+  } else if (st.type === 'pattern') {
+    const p = it;
+    html = `<div class="kicker">New grammar pattern${p.unit ? ` · unit ${unitNo(p)}` : ''}</div><h1>${esc(p.title)}</h1>${patternCard(p)}
+      <p class="small mute">It goes on your <a href="#rules">Rules</a> page too.</p>
+      <div class="row"><button class="btn big" id="nx">Try it</button></div>`;
+    bind = () => document.getElementById('nx').onclick = next;
+  } else if (st.type === 'drill') {
+    const p = it;
+    const graded = st.graded || st.k == null || !!S.cards[p.id];
+    if (st.gen && !st.d) {
+      html = `<div class="kicker">Pattern drill · ${esc(p.title)}</div><p class="mute">Claude is making a fresh drill…</p>`;
+      bind = () => {
+        const step = st;
+        makeDrill(p).then(d => { step.d = d; }).catch(() => { step.gen = false; step.k = (S.cards[p.id].reps || 0) % p.drills.length; })
+          .finally(() => { if (run && run.steps[run.i] === step) renderSession(); });
+      };
+    } else {
+      const d = st.d || p.drills[st.k % p.drills.length];
+      html = drillHTML(p, d, {label: st.first || !S.cards[p.id] ? 'Try the pattern' : 'Pattern review', graded});
+      bind = () => bindDrill(p, d, {graded, first: st.first});
+    }
+  } else if (st.type === 'whichRule') {
+    html = whichRuleHTML(st);
+    bind = () => bindWhichRule(st);
   } else if (st.type === 'tiles') {
     html = tilesHTML(it);
     bind = () => bindTiles(it, next);
@@ -1096,6 +1305,7 @@ function renderCourse() {
       <p class="mute">${esc(u.scene)}</p>
       <div class="lines">${u.lines.map(l => `<div class="line">${sayBtn(l.t, lang)}<div class="who">${esc(l.who)}</div><div class="t" lang="${lang}">${esc(l.t)}</div><div class="tr">${esc(l.tr)}</div><div class="en">${esc(l.en)}</div>${famHTML(l.id)}</div>`).join('')}</div>
       ${u.notes.map(n => `<div class="note" style="margin-top:10px"><b>${esc(n[0])}.</b> ${esc(n[1])}</div>`).join('')}
+      ${PATTERNS[lang].filter(x => x.unit === u.id).map(x => `<p class="small">Grammar pattern: <a href="#rules">${esc(x.title)}</a>${S.cards[x.id] ? ' ✓' : ''}</p>`).join('')}
       <h3>Phrases</h3><div class="lines">${u.cards.map(c => `<div class="line">${sayBtn(c.t, lang)}<div class="t" lang="${lang}">${esc(c.t)} ${regTag(c.reg)}</div><div class="tr">${esc(c.tr)}</div><div class="en">${esc(c.en)}${c.note ? ` <span class="small mute">· ${esc(c.note)}</span>` : ''}</div>${famHTML(c.id)}</div>`).join('')}</div>
     </div></details>`;
   };
@@ -1245,6 +1455,7 @@ function render() {
   if (r === 'course') return renderCourse();
   if (r === 'write') return renderWrite();
   if (r === 'speak') return renderSpeak();
+  if (r === 'rules') return renderRules();
   if (r === 'family') return renderFamily();
   if (r === 'settings') return renderSettings();
   renderHome();

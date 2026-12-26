@@ -127,6 +127,14 @@ textarea,input[type=text],select{font-size:16px;border:1px solid var(--line);bor
 label{font-weight:600;font-size:15px}
 .toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 18px;border-radius:12px;font-size:15px;z-index:9;max-width:90vw}
 .pill{display:inline-block;padding:2px 10px;border-radius:999px;background:var(--line);font-size:14px}
+/* grammar patterns */
+.rule,.trick,.cmp{border-radius:12px;padding:10px 14px;margin:10px 0}
+.rule{background:color-mix(in srgb,var(--lc) 10%,var(--card));border:2px solid var(--lc)}
+.rule p{font-size:19px;font-weight:600;margin:4px 0 0}
+.trick{background:var(--card);border:2px dashed var(--line)}
+.trick p{margin:4px 0 0}
+.cmp{border-left:5px solid #d4480f;background:var(--card)}
+.cmp[data-l=gu]{border-left-color:#0b7a73}
 /* word tiles */
 .tiles{display:flex;flex-wrap:wrap;gap:8px;min-height:58px;align-items:center}
 .tiles.ans{border-bottom:2px solid var(--line);padding-bottom:10px}
@@ -152,6 +160,7 @@ details summary{cursor:pointer;min-height:32px}
   <nav aria-label="Main">
     <a href="#" data-r="">Today</a>
     <a href="#course" data-r="course">Course</a>
+    <a href="#rules" data-r="rules">Rules</a>
     <a href="#speak" data-r="speak">Sentences</a>
     <a href="#write" data-r="write">Writing</a>
     <a href="#family" data-r="family">Family review</a>
@@ -160,6 +169,7 @@ details summary{cursor:pointer;min-height:32px}
 </div></header>
 <main id="app"><p class="mute">Loading your course…</p></main>
 <script src="content.js"></script>
+<script src="patterns.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

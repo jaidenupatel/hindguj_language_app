@@ -20,9 +20,10 @@ Read this first in any new session working on Rozana.
 A claude.ai artifact app (no build step). Files:
 - `index.html`: shell and all CSS.
 - `content.js`: all course content (`window.BH`). Phrase rows are `[script, romanization, English, register, note]`.
+- `patterns.js`: grammar patterns (`window.BH.hi.patterns`, `window.BH.gu.patterns`). Each has a title, rule, trick, examples, an optional `compare` with the other language, and drills `[instruction, given, answer, romanization, English, [wrong answers], given romanization]`. A pattern with `unit` unlocks when that unit is reached; one without is a core pattern. List order is teaching order.
 - `app.js`: everything else, in plain script.
 
-The code lives in the GitHub repo `jaidenupatel/hindguj_language_app` (branch `main`, no PRs needed). The live app is a claude.ai artifact with slug `8daa8e8c-ce60-4d5c-aaef-ca0a1e7ef2e4`. After changing code, commit and push, then update the artifact with `publish_files` (index.html, app.js, content.js, PROJECT.md). It's published from these files with `publish_files`, and its capabilities are db, user, sample (with images), tts and dictation.
+The code lives in the GitHub repo `jaidenupatel/hindguj_language_app` (branch `main`, no PRs needed). The live app is a claude.ai artifact with slug `8daa8e8c-ce60-4d5c-aaef-ca0a1e7ef2e4`. After changing code, commit and push, then update the artifact with `publish_files` (index.html, app.js, content.js, patterns.js, PROJECT.md). It's published from these files with `publish_files`, and its capabilities are db, user, sample (with images), tts and dictation.
 
 **Data** (artifact db, private per user under `data/users/<id>/`):
 - `profile`: placement results, known units, position in each course, script lesson, writing drill index, practice days, voice settings.
@@ -61,10 +62,17 @@ The Sentences page offers all three levels and marks the recommended one.
 **Pages:**
 - Today (home)
 - Course (browse all units and script lessons)
+- Rules (grammar cheat sheet: every pattern with its rule, trick, examples and comparison, and unlimited practice drills; Claude makes new drills once the written ones run out)
 - Sentences (unlimited sentence challenges)
 - Writing (free drawing-pad practice, with "Check with Claude" for handwriting)
 - Family review
 - Settings
+
+**Grammar patterns** (started in Phase 2):
+- Each session teaches at most one new pattern: the first unlearned one in list order whose unit has been reached. A unit's pattern comes right after that unit's notes; core patterns come after the day's new material.
+- A new pattern is a lesson card (rule, trick, examples, Hindi ↔ Gujarati comparison) followed by 2 drills. The second drill schedules the pattern as an FSRS card.
+- Pattern reviews are drills. Written drills come first, then Claude-made ones on alternate reviews. Answers can be spoken, typed or picked from choices; the wrong choices are the typical slips for that rule. Exact matches and known slips are checked locally; Claude judges the rest and points back to the rule.
+- With 3+ patterns learned, each session adds a "Which rule is this?" question: a before → after pair, and you pick the pattern. A wrong pick brings that pattern's review forward.
 
 ## Content so far
 - **Hindi:** 10 units (A2–B1):
@@ -81,16 +89,12 @@ The Sentences page offers all three levels and marks the recommended one.
 
   Also 30 writing drills and a 14-question placement check.
 - **Gujarati:** 9 script lessons, taught through Devanagari, and 3 speaking units (greetings, છે/નથી, મને). Also a 7-question placement check.
+- **Grammar patterns:** 14 Hindi (one per unit, plus gender endings, the tense ladder, oblique case and questions) and 4 Gujarati (તમે/તું endings, three genders, છે/નથી, મને/મારે).
 - **All content was written by Claude**, so it needs native-speaker review, especially the Gujarati.
 
 ## Roadmap
 **Phase 2: grammar patterns + speaking**
-- **Grammar patterns at the centre**:
-  - every unit teaches one clear rule or trick, like the ने lesson the learner liked
-  - a short pattern drill: apply the rule to new words, e.g. change the gender or tense
-  - a "pattern cheat sheet" page collecting every rule learned
-  - mixed reviews that ask which rule applies
-  - Hindi ↔ Gujarati pattern comparisons
+- **Grammar patterns at the centre** (done: pattern lessons, drills, Rules page, "which rule" reviews, Hindi ↔ Gujarati comparisons). Next: patterns on the Family review page, and every new unit written around one pattern.
 - Smaller steps before full sentences: word → phrase → sentence chains.
 - Pronunciation feedback.
 - A roleplay conversation partner (chaiwala, cousin, cricket fan).
