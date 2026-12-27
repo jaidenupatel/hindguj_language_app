@@ -49,6 +49,7 @@ The code lives in the GitHub repo `jaidenupatel/hindguj_language_app` (branch `m
 - First 3 reviews rotate through: recognize (script → meaning), listen (audio → meaning), produce (English → say it).
 - After that: fresh Claude-made sentences using the phrase (variation), plus produce and listen.
 - Every answer can be spoken (dictation) or typed. Claude judges it as correct, close or wrong and suggests a grade.
+- "Give me choices" makes the wrong options hard to rule out. With Claude, each one is the right answer with one key detail changed: person, time, place, object, negation, or for Hindi/Gujarati answers a wrong ending or postposition. Without Claude, the options are other course sentences of about the same length.
 
 **Sentence ladder** (`sentenceLevel` counts learned phrases in that language):
 1. Under 30 phrases: **word order**. Tap word tiles into the right order. Romanization appears under each tile, plus 2 extra words as distractors. A wrong answer shows the word-order pattern. No Claude needed.

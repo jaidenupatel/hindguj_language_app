@@ -332,11 +332,38 @@ Judge it like a friendly native speaker. "correct" if a native would accept it a
   const v = localJudge(answer, kind === 'meaning' ? shown.en : it.tr);
   return {verdict: v, feedback: v === 'correct' ? 'Looks right.' : 'Compare with the answer below.'};
 }
+// Wrong choices that are hard to rule out at a glance: about the same length as the right answer,
+// and with Claude, the same sentence with one key detail changed (who, when, negation, object).
+function localDistractors(it, meaning, right, n = 3) {
+  const val = x => meaning ? x.en : x.t;
+  const seen = new Set([right.toLowerCase()]);
+  const pool = Object.values(ITEMS).filter(x => x.lang === it.lang && (x.kind === 'phrase' || x.kind === 'line') && x.id !== it.id && val(x));
+  const L = right.length;
+  const scored = pool.map(x => ({v: val(x), s: Math.abs(val(x).length - L) / L + Math.random() * 0.25 - (x.unit === it.unit ? 0.1 : 0)})).sort((a, b) => a.s - b.s);
+  const out = [];
+  for (const x of scored) { const k = x.v.toLowerCase(); if (!seen.has(k)) { seen.add(k); out.push(x.v); } if (out.length >= n) break; }
+  return out;
+}
+async function makeChoices(it, shown, meaning, right, v) {
+  if (v && Array.isArray(v.wrong) && v.wrong.length >= 2) return v.wrong.slice(0, 3);
+  if (ai.s) {
+    const L = LANG[it.lang].name;
+    const prompt = meaning
+      ? `A ${L} learner sees "${shown.t}" (${shown.tr}), which means "${right}". Write 3 WRONG English meanings for a multiple-choice question. Each must be about the same length and style as "${right}", look just as plausible, and differ from it in exactly one important detail (a different person, time, place, object, or a negation), so the learner has to really understand the ${L} to choose. Return only JSON: {"wrong":["...","...","..."]}`
+      : `A ${L} learner must pick the natural ${L} for "${it.en}". The right answer is "${right}". Write 3 WRONG answers in ${scriptName(it.lang)} for a multiple-choice question: each about the same length as the right one and built from similar words, but with one real mistake or a changed meaning (wrong verb ending or gender, wrong person, wrong tense, wrong little word like को / से / ने, or a different meaning). Return only JSON: {"wrong":["...","...","..."]}`;
+    try {
+      const r = await Promise.race([askJSON(prompt), sleep(8000).then(() => null)]);
+      const w = r && Array.isArray(r.wrong) ? r.wrong.map(String).filter(x => x.trim() && x.trim() !== right.trim()) : [];
+      if (w.length >= 2) return [...new Set(w)].slice(0, 3);
+    } catch {}
+  }
+  return localDistractors(it, meaning, right);
+}
 async function makeVariation(it) {
   const L = LANG[it.lang].name;
-  const r = await askJSON(`Write one new, short sentence in everyday spoken ${L} that uses this phrase or its pattern: "${it.t}" (${it.tr}) = "${it.en}". Put it in a different situation from the original: the kind of thing people really say to family or friends. Under 12 words, natural, English loanwords only where natives use them. Script: ${scriptName(it.lang)}. Return only JSON: {"t":"sentence","tr":"simple romanization","en":"natural English meaning"}`);
+  const r = await askJSON(`Write one new, short sentence in everyday spoken ${L} that uses this phrase or its pattern: "${it.t}" (${it.tr}) = "${it.en}". Put it in a different situation from the original: the kind of thing people really say to family or friends. Under 12 words, natural, English loanwords only where natives use them. Script: ${scriptName(it.lang)}. Also give 3 wrong English meanings for a multiple-choice option: each the same length and style as the real meaning, but with one important detail changed (person, time, place, object or negation). Return only JSON: {"t":"sentence","tr":"simple romanization","en":"natural English meaning","wrong":["...","...","..."]}`);
   if (!r || !r.t || !r.en) throw new Error('bad');
-  return {t: String(r.t), tr: String(r.tr || ''), en: String(r.en)};
+  return {t: String(r.t), tr: String(r.tr || ''), en: String(r.en), wrong: Array.isArray(r.wrong) ? r.wrong.map(String).filter(x => x.trim() && x !== r.en) : []};
 }
 const VERDICT = {correct: ['Right!', 'ok', 3], close: ['Almost', 'mid', 2], wrong: ['Not quite', 'bad', 1]};
 function suggestGrade(g) {
@@ -388,12 +415,14 @@ function renderRecall(st, it, L) {
     document.getElementById('check').onclick = check;
     input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); check(); } });
     document.getElementById('show').onclick = () => reveal(0);
-    document.getElementById('easier').onclick = () => {
+    document.getElementById('easier').onclick = async () => {
       dict.stop();
       const box = document.getElementById('choices');
-      const pool = shuffle(Object.values(ITEMS).filter(x => x.lang === it.lang && x.kind === 'phrase' && x.id !== it.id && x.en !== it.en)).slice(0, 3);
       const right = meaning ? shown.en : it.t;
-      const opts = shuffle([right, ...pool.map(x => meaning ? x.en : x.t)]);
+      box.hidden = false; document.getElementById('ansBtns').hidden = true;
+      box.innerHTML = '<p class="small mute">Making choices…</p>';
+      const wrong = await makeChoices(it, shown, meaning, right, v);
+      const opts = shuffle([right, ...wrong]);
       box.innerHTML = opts.map((o, i) => `<button data-c="${i}" ${meaning ? '' : `lang="${it.lang}" style="font-size:24px"`}>${esc(o)}</button>`).join('');
       box.hidden = false; document.getElementById('ansBtns').hidden = true;
       box.querySelectorAll('[data-c]').forEach(b => b.onclick = () => {
