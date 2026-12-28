@@ -29,6 +29,7 @@ function buildRegistry() {
   });
   buildPatterns();
   buildAlphabet();
+  buildAddons();
 }
 // Hand-written units are hi-u1, hi-u2…; units Claude drafts from the syllabus are hi-d11, hi-d12….
 function registerUnit(lang, u, ui, drafted) {
@@ -150,7 +151,11 @@ function schedule(c, g, now = Date.now()) {
     reps = (c.reps || 0) + 1;
   }
   s = Math.max(0.1, s);
-  const days = g === 1 ? 0 : Math.min(365, Math.max(1, Math.round(s)));
+  let days = g === 1 ? 0 : Math.min(365, Math.max(1, Math.round(s)));
+  // Learning steps: a card seen once comes back tomorrow (Easy: in 3 days), and after the second
+  // success within 4 days (Easy: 7), before the normal growing gaps take over.
+  if (reps === 1 && g > 1) days = Math.min(days, g === 4 ? 3 : 1);
+  else if (reps === 2 && g > 1) days = Math.min(days, g === 4 ? 7 : g === 2 ? 2 : 4);
   return {s: +s.toFixed(3), d: +d.toFixed(3), reps, lapses, last: now, due: g === 1 ? now + 10 * 60e3 : now + days * DAY};
 }
 const fmtIv = ms => ms < 3600e3 ? Math.round(ms / 60e3) + ' min' : ms < 1.5 * DAY ? '1 day' : ms < 45 * DAY ? Math.round(ms / DAY) + ' days' : Math.round(ms / (30 * DAY)) + ' mo';
@@ -945,6 +950,7 @@ function dueIds(lang, cutoff, limit) {
 function reviewStep(id) {
   const it = ITEMS[id], c = S.cards[id] || {reps: 0};
   if (it.kind === 'write') return {type: 'write', id, grade: true};
+  if (it.kind === 'addon') return {type: 'addonQ', id, q: addonQ(it)};
   if (it.kind === 'pattern') {
     const r = c.reps || 0;
     return (r >= it.drills.length && ai.s && r % 2 === 0) ? {type: 'drill', id, gen: true} : {type: 'drill', id, k: r % it.drills.length};
@@ -976,15 +982,21 @@ function buildSession(lang) {
   for (const id of [...rev, ...od]) steps.push(reviewStep(id));
   const inSession = new Set(steps.map(s => s.id));
   const ar = S.profile.abc[lang] || 0;
-  if (ar < ABC[lang].length && (lang === 'hi' || S.profile.script >= C.gu.script.length)) {
+  const scriptReady = lang === 'hi' || S.profile.script >= C.gu.script.length;
+  const nextAddon = scriptReady ? ADDONS[lang].find(a => !S.cards[a.id]) : null;
+  const abcLeft = scriptReady && ar < ABC[lang].length;
+  const doAddon = nextAddon && (!abcLeft || (S.profile.sessions[lang] || 0) % 2 === 1);
+  if (doAddon) steps.push({type: 'addon', id: nextAddon.id}, {type: 'addonQ', id: nextAddon.id, q: addonQ(nextAddon), first: true});
+  if (abcLeft && !doAddon) {
     steps.push({type: 'abc', row: ar}, {type: 'abcOrder', row: ar});
     if (ar > 0) steps.push({type: 'abcNext', q: abcNextQ(lang, ar + 1)});
     adv.abc = ar + 1;
   }
   if (lang === 'hi') {
-    adv.pos = nextUnitChunk('hi', steps, 4);
+    const busy = rev.length >= 10;
+    adv.pos = nextUnitChunk('hi', steps, busy ? 3 : 4);
     let k = S.profile.writeNext, added = 0;
-    while (k < C.hi.writing.length && added < 2) { const id = 'hi-w' + k; if (!S.cards[id]) { steps.push({type: 'write', id, grade: true, fresh: true}); added++; } k++; }
+    while (k < C.hi.writing.length && added < (busy ? 1 : 2)) { const id = 'hi-w' + k; if (!S.cards[id]) { steps.push({type: 'write', id, grade: true, fresh: true}); added++; } k++; }
     adv.writeNext = k;
   } else {
     const L = S.profile.script;
@@ -1016,7 +1028,8 @@ function buildSession(lang) {
     if (lvl === 3 && ai.s) { steps.push({type: 'translate'}); steps.push({type: 'build'}); }
   }
   const known = Object.keys(S.cards).filter(id => ITEMS[id] && ITEMS[id].lang === lang && ITEMS[id].kind === 'phrase' && !inSession.has(id));
-  for (const id of shuffle(known).slice(0, 2)) steps.push({type: 'listen', id});
+  const today = steps.filter(s => s.type === 'learn').map(s => s.id);
+  for (const id of [...shuffle(today), ...shuffle(known)].slice(0, Math.max(2, Math.min(3, today.length)))) steps.push({type: 'listen', id});
   steps.push({type: 'done'});
   return {lang, steps, i: 0, adv, stats: {rev: rev.length + od.length, nw: 0, start: Date.now()}, again: []};
 }
@@ -1132,6 +1145,14 @@ function renderSession() {
   } else if (st.type === 'abcNext') {
     html = abcNextHTML(run.lang, st.q);
     bind = () => bindAbcNext(run.lang, st.q, next);
+  } else if (st.type === 'addon') {
+    html = `<div class="kicker">Letter add-on</div><h1 lang="${it.lang}">${esc(it.m)}</h1><h2 style="margin-top:0">${esc(it.name)}</h2>${addonCard(it)}
+      <p class="small mute">All the add-ons are on the <a href="#abc">Alphabet</a> page.</p><div class="row"><button class="btn big" id="nx">Try it</button></div>`;
+    bind = () => document.getElementById('nx').onclick = next;
+  } else if (st.type === 'addonQ') {
+    if (!st.q) st.q = addonQ(it);
+    html = addonQHTML(it, st.q, !st.first);
+    bind = () => bindAddonQ(it, st.q, st.first);
   } else if (st.type === 'pattern') {
     const p = it;
     html = `<div class="kicker">New grammar pattern${p.unit ? ` · unit ${unitNo(p)}` : ''}</div><h1>${esc(p.title)}</h1>${patternCard(p)}
@@ -1228,10 +1249,10 @@ function renderSession() {
       });
     };
   } else if (st.type === 'listen') {
-    const pool = shuffle(Object.values(ITEMS).filter(x => x.lang === it.lang && x.kind === 'phrase' && x.id !== it.id && x.en !== it.en)).slice(0, 3);
-    const opts = shuffle([it, ...pool]);
+    if (!st.opts) st.opts = shuffle([it.en, ...localDistractors(it, true, it.en)]);
+    const opts = st.opts;
     html = `<div class="kicker">Listening</div><div>${sayBtn(it.t, it.lang, 'Play again')}</div><p class="mute">What did you hear?</p>
-      <div class="opts">${opts.map(o => `<button data-o="${esc(o.id)}">${esc(o.en)}</button>`).join('')}</div>
+      <div class="opts">${opts.map((o, i) => `<button data-o="${o === it.en ? it.id : 'x' + i}">${esc(o)}</button>`).join('')}</div>
       <div id="fb"></div><div class="row"><button class="btn big" id="nx" hidden>Next</button></div>`;
     bind = () => {
       speech.say(it.t, it.lang);
@@ -1360,6 +1381,53 @@ function renderHome() {
   document.getElementById('swap').onclick = () => { override = other(lang); renderHome(); };
 }
 
+// ---------- letter add-ons: marks that change the sound ----------
+const ADDONS = {hi: [], gu: []};
+function buildAddons() {
+  for (const lang of ['hi', 'gu']) (C.addons[lang] || []).forEach((a, i) => {
+    const it = {...a, id: lang + '-a' + i, lang, kind: 'addon', t: a.m, en: a.name, idx: i};
+    ITEMS[it.id] = it; ADDONS[lang].push(it);
+  });
+}
+function addonCard(a) {
+  return `<div class="rule"><span class="kicker">What it does</span><p>${esc(a.does)}</p></div>
+    <div class="trick"><span class="kicker">Trick</span><p>${esc(a.trick)}</p></div>
+    <div class="lines">${a.ex.map(e => `<div class="line">${sayBtn(e[0], a.lang)}<div class="t" lang="${a.lang}">${esc(e[0])}</div><div class="tr">${esc(e[1])}</div><div class="en">${esc(e[2])}</div></div>`).join('')}</div>`;
+}
+// "How is this said?": a word with the mark, and 4 romanizations of about the same length.
+function addonQ(a) {
+  const e = a.ex[Math.floor(Math.random() * a.ex.length)];
+  // Near-misses of the same word: what you'd say if you misread the mark.
+  const MUT = [[/n(?=[ḍṭdtgkbp])/, 'm'], [/m(?=[bp])/, 'n'], [/[nmṅ](?=[a-zḍṭ])/, ''], [/[\u0303\u0310]/, 'n'], [/[\u0303\u0310]/, ''], [/z/, 'j'], [/f/, 'ph'], [/ṛ/, 'ḍ'], [/kh/, 'k'],
+    [/^([a-zṭḍ]{1,2})y/, '$1ay'], [/([kgcjtdpbs])\1/, '$1a$1'], [/ar([bcdfghjklmnpqstvwxyz])/, 'ra$1'], [/ṭ$/, 'ṭa'], [/ṇ/, 'n'], [/ḷ/, 'l'], [/jh/, 'j'], [/ā/, 'a'], [/ū/, 'u'], [/ī/, 'i'], [/ch/, 'c'], [/^([a-zṭḍ]{1,2})r/, '$1ar'], [/([kgvp])ri/, '$1ari'], [/([kgp])ru/, '$1aru'], [/ô/, 'o'], [/h$/, ''], [/([^aeiou\u0300-\u036f])$/, '$1a']];
+  const base = e[1].normalize('NFD'), seen = new Set([e[1]]), wrong = [];
+  // Keep only realistic misreadings: same first letter, marks only on vowels, no doubled vowels.
+  const ok = w => w[0] === base[0] && !/[^aeiou][\u0300-\u0322\u0324-\u036f]/.test(w) && !/(aa|[\u0300-\u036f]a$)/.test(w);
+  for (const [re, to] of shuffle(MUT)) for (const f of [e[1], base]) {
+    const d = f.replace(re, to).normalize('NFD'), w = d.normalize('NFC');
+    if (wrong.length < 3 && ok(d) && !seen.has(w)) { seen.add(w); wrong.push(w); }
+  }
+  for (const x of shuffle(ADDONS[a.lang].flatMap(x => x.ex))) { if (wrong.length >= 3) break; if (!seen.has(x[1])) { seen.add(x[1]); wrong.push(x[1]); } }
+  return {w: e[0], right: e[1], en: e[2], opts: shuffle([e[1], ...wrong])};
+}
+function addonQHTML(a, q, graded) {
+  return `<div class="kicker">${graded ? 'Review' : 'Try it'} · letter add-ons</div><p class="mute">How is this word said?</p>
+    <div class="big" lang="${a.lang}">${esc(q.w)}</div>
+    <div class="opts" id="adq">${q.opts.map((o, i) => `<button data-c="${i}">${esc(o)}</button>`).join('')}</div>
+    <div id="back" hidden><div class="row">${sayBtn(q.w, a.lang)}<span class="tr">${esc(q.right)} · ${esc(q.en)}</span></div><div class="note small"><b>${esc(a.name)}:</b> ${esc(a.trick)}</div></div>
+    <div id="gr" hidden>${gradeRow(a.id)}</div>`;
+}
+function bindAddonQ(a, q, first) {
+  document.querySelectorAll('#adq [data-c]').forEach(b => b.onclick = () => {
+    const ok = q.opts[+b.dataset.c] === q.right;
+    document.querySelectorAll('#adq [data-c]').forEach(x => { x.disabled = true; if (q.opts[+x.dataset.c] === q.right) x.classList.add('right'); });
+    if (!ok) b.classList.add('wrong');
+    document.getElementById('back').hidden = false; document.getElementById('gr').hidden = false;
+    suggestGrade(ok ? 3 : 1); speech.say(q.w, a.lang).catch(() => {});
+  });
+  bindGrades(a.id, first);
+}
+
 // ---------- the alphabet in order ----------
 const toGu = s => [...s].map(ch => { const c = ch.codePointAt(0); return c >= 0x900 && c <= 0x97F ? String.fromCodePoint(c + 0x180) : ch; }).join('');
 const ABC = {hi: [], gu: []};
@@ -1451,7 +1519,9 @@ function renderAbc() {
   app.innerHTML = `<h1>Alphabet</h1>${tabs}
     <div class="trick"><span class="kicker">The trick</span><p>${esc(ABC_INTRO)}</p>${lang === 'gu' ? '<p class="small">Gujarati uses exactly the same order as Hindi. The small Devanagari letter under each one is its twin. ળ comes after હ.</p>' : ''}</div>
     <p class="small mute">${learned >= ABC[lang].length ? 'You have learned every row in your sessions.' : `Learned in your sessions: ${learned} of ${ABC[lang].length} rows.${lang === 'gu' && S.profile.script < C.gu.script.length ? ' Gujarati rows start once you finish the script lessons.' : ''}`} Tap any letter to hear it.</p>
-    ${abcGrid(lang)}<h2>Practise</h2>${practice}`;
+    ${abcGrid(lang)}<h2>Practise</h2>${practice}
+    <h2>Letter add-ons</h2><p class="small mute">Marks that change how a letter sounds. Sessions teach one at a time after ${lang === 'gu' ? 'the script lessons' : 'you start the alphabet'}.</p>
+    <div class="units">${ADDONS[lang].map(a => `<details class="unit"><summary><b><span lang="${lang}">${esc(a.m)}</span> · ${esc(a.name)}</b>${S.cards[a.id] ? '<span class="st done">Learned</span>' : ''}</summary><div class="body">${addonCard(a)}</div></details>`).join('')}</div>`;
   bindAbcGrid(lang);
   app.querySelectorAll('[data-l]').forEach(b => b.onclick = () => { ab = {lang: b.dataset.l, mode: null}; renderAbc(); });
   const again = m => () => { ab.mode = m; if (m === 'next') ab.q = abcNextQ(lang, ABC[lang].length); else ab.row = Math.floor(Math.random() * ABC[lang].length); renderAbc(); document.querySelector('.stage').scrollIntoView({block: 'center'}); };
