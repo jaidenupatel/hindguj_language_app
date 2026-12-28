@@ -82,6 +82,16 @@ The Sentences page offers all three levels and marks the recommended one.
 - Gujarati rows start after the script lessons. The Alphabet page shows the grid any time, with practice.
 - Progress is stored in `profile.abc`.
 
+**Letter add-ons** (`BH.addons` in `syllabus.js`): marks that change a letter's sound (bindu, chandrabindu, nukta, halant, reph, r below, रु/रू, ृ, ॉ, visarga, the silent 'a'), 11 for Hindi and 8 for Gujarati.
+- Sessions alternate between an alphabet row and one add-on; Gujarati waits until the script lessons are done.
+- Each add-on is a card (what it does, trick, examples), then "How is this word said?" questions. The wrong options are near-misses of the same word, made by applying a typical misreading to the romanization.
+- Add-ons are reviewed like other cards and are all listed on the Alphabet page.
+
+**Memory:** see `TEACHING.md`.
+- New cards use learning steps: back the next day, then within a few days, before the normal FSRS gaps (see `schedule()`).
+- Busy days teach less.
+- End-of-session listening reuses the phrases learned that day.
+
 **Writing check:** the image sent to Claude is cropped to the writing and redrawn with thick, even strokes. Claude is told to assume the intended word and to accept it if a native reader would agree the letters are right. A missing or crooked top line, wobbly or uneven letters never count. Only a swapped, missing or misplaced letter or sign gives "Nearly there".
 
 **Grammar patterns** (started in Phase 2):
