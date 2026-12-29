@@ -26,15 +26,37 @@ the scheduler or the course content. Keep it up to date when the learner gives n
 5. **Active recall beats rereading.** Answering by speaking or typing comes first; choices are the fallback.
 6. **Explain the why.** Every add-on, pattern and alphabet row comes with a rule and a trick.
 
-## From the learner's videos (still to do)
-The learner shared three videos about learning languages effectively:
-1. "The Fluency Formula Method: How to Learn Any Language (Full Course)" by Fluency Formula, about 1 h 46 min.
-   https://www.youtube.com/watch?v=dMTji4Rg4-U
-2. https://www.youtube.com/watch?v=YCkY_yo_wgU (title unknown)
-3. "Learn Gujarati: How to Say I Am, I Was, I Will Be and I Have" by Learn Gujarati with Nirav,
-   one episode of a 104-episode playlist. Use it as a guide to what to teach first in Gujarati.
-   https://www.youtube.com/watch?v=6mZNCs52wc4&list=PLMk8yWfC7ILfCohOb_qepj-rTZwbhG_Gp
+## Video 1: "The Fluency Formula Method: How to Learn Any Language (Full Course)"
+Fluency Formula, about 1 h 46 min. Source: the transcript the learner pasted (no visuals seen).
 
-Cloud sessions can't read YouTube: it blocks them with a bot check. Nothing here is a summary of
-these videos yet. When the learner pastes transcripts (or the playlist's episode titles), summarise
-each video's method here and change the app to follow it.
+**Bottom line:** fluency comes from many hours of language you mostly understand, at a level that keeps
+getting harder. Streaks, units and minutes in an app don't measure that.
+
+| What the video says | In Rozana |
+|---|---|
+| Streaks, levels and grades are the "wrong scoreboard" ([0:23](https://www.youtube.com/watch?v=dMTji4Rg4-U&t=23s)) | Home and Listen show **understood listening time**; no streaks |
+| People quit around week 4-5, when progress stops being felt ([23:33](https://www.youtube.com/watch?v=dMTji4Rg4-U&t=1413s)). A checkable sign of progress helps | **Then and now**: a story not fully understood comes back 3+ weeks later, with the old and new rating side by side |
+| Time counts when you follow roughly 30-50% or more ([47:40](https://www.youtube.com/watch?v=dMTji4Rg4-U&t=2860s)) | Rated after each story. Under about a third isn't counted and the next story is easier; over 80% makes it harder |
+| Native-language subtitles turn listening into reading ([50:04](https://www.youtube.com/watch?v=dMTji4Rg4-U&t=3004s)) | Audio first, then optional script; English only after rating |
+| Flashcards work when you recall, not just recognise ([52:39](https://www.youtube.com/watch?v=dMTji4Rg4-U&t=3159s)) | Reviews already rotate towards producing and new sentences |
+| The first 1,000-1,500 common words cover most speech ([58:46](https://www.youtube.com/watch?v=dMTji4Rg4-U&t=3526s)) | Gujarati **core words** (`words.js`), 2-3 per session, tied to Hindi twins |
+| You can't speak above what you understand; start speaking after a few hundred understood hours ([1:03:27](https://www.youtube.com/watch?v=dMTji4Rg4-U&t=3807s), [1:18:12](https://www.youtube.com/watch?v=dMTji4Rg4-U&t=4692s)) | Partly followed: Gujarati patterns open with choices, and free sentences stay gated by the ladder |
+| Sprint 2-3 h a day, then coast ([1:27:30](https://www.youtube.com/watch?v=dMTji4Rg4-U&t=5250s)) | Not required. Listening is optional extra time, and outside listening can be logged |
+
+**Deliberately not followed**
+- *Absorb grammar, don't study it.* This learner remembers best through patterns and enjoys them, so rules stay.
+- *Hold back speaking for hundreds of hours.* Speaking is one of the learner's goals, so short, supported speaking stays.
+
+**How far to trust it:** the speaker mostly cites his own experience and students, and promotes his own
+community. The 30-50% window is his estimate (he says he used to put it higher). His hour totals come from
+classroom estimates. That lots of understandable input and active recall help is widely accepted.
+
+**The honest tradeoff:** 5-10 minutes a day is enough to keep what is learned and progress slowly. At
+10 minutes a day, 600 hours takes about 10 years. Conversation sooner needs extra listening time.
+
+## Videos 2 and 3 (still to do)
+Cloud sessions can't read YouTube (bot check), so these need a pasted transcript. Nothing here summarises them yet.
+- Video 2: https://www.youtube.com/watch?v=YCkY_yo_wgU (title unknown)
+- Video 3: "Learn Gujarati: How to Say I Am, I Was, I Will Be and I Have" by Learn Gujarati with Nirav, one of a
+  104-episode playlist. Needs the playlist's episode titles, as a guide to what to teach first in Gujarati.
+  https://www.youtube.com/watch?v=6mZNCs52wc4&list=PLMk8yWfC7ILfCohOb_qepj-rTZwbhG_Gp

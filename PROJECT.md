@@ -20,7 +20,7 @@ Read this first in any new session working on Rozana.
 A claude.ai artifact app (no build step). Files:
 - `index.html`: shell and all CSS.
 - `content.js`: all course content (`window.BH`). Phrase rows are `[script, romanization, English, register, note]`.
-- `syllabus.js`: the whole course plan, beginner to advanced (40 Hindi units A2–C1, 30 Gujarati units A1–C1). Each entry: level, title, `can` (the goal), `pattern`, `theme`. The first entries match the hand-written units in `content.js`, in order. It also holds `BH.alphabet`, the alphabet in order (rows of `[letter, sound]`); Gujarati letters are made from these by adding 0x180.
+- `syllabus.js`: the whole course plan, beginner to advanced (39 Hindi units A2–C1, 30 Gujarati units A1–C1). Each entry: level, title, `can` (the goal), `pattern`, `theme`. The first entries match the hand-written units in `content.js`, in order. It also holds `BH.alphabet`, the alphabet in order (rows of `[letter, sound]`); Gujarati letters are made from these by adding 0x180.
 - `patterns.js`: grammar patterns (`window.BH.hi.patterns`, `window.BH.gu.patterns`). Each has a title, rule, trick, examples, an optional `compare` with the other language, and drills `[instruction, given, answer, romanization, English, [wrong answers], given romanization]`. A pattern with `unit` unlocks when that unit is reached; one without is a core pattern. List order is teaching order.
 - `app.js`: everything else, in plain script.
 
@@ -93,6 +93,13 @@ The Sentences page offers all three levels and marks the recommended one.
 - End-of-session listening reuses the phrases learned that day.
 
 **Writing check:** the image sent to Claude is cropped to the writing and redrawn with thick, even strokes. Claude is told to assume the intended word and to accept it if a native reader would agree the letters are right. A missing or crooked top line, wobbly or uneven letters never count. Only a swapped, missing or misplaced letter or sign gives "Nearly there".
+
+**Listening** (`#listen`, from video 1 in TEACHING.md):
+- Claude writes a short story at the learner's level (`profile.lis.<lang>.lvl`, 1–8) on a chosen topic, reusing known words. Audio first, script optional, English only after the learner rates how much they followed. The rating moves the level.
+- Understood time (`profile.lis.<lang>.min`) counts listening rated about a third or more, including minutes logged from outside. `profile.lis.log` keeps the last 300 entries.
+- Stories are saved per user (`s_<lang>_<time>` docs, JSON strings). One first heard 3+ weeks ago and not fully understood is offered again as "Then and now". Without Claude, a unit dialogue is used.
+
+**Gujarati core words** (`words.js`, ids `gu-k<row>`, only add rows at the end): 78 common words, 2–3 per Gujarati session, with 2 new phrases instead of 3–4 while they last. Chosen by Claude, not counted from a corpus, and not yet checked by a native speaker.
 
 **Grammar patterns** (started in Phase 2):
 - Each session teaches at most one new pattern: the first unlearned one in list order whose unit has been reached. A unit's pattern comes right after that unit's notes; core patterns come after the day's new material.

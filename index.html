@@ -177,6 +177,8 @@ label{font-weight:600;font-size:15px}
 .ai .row{margin-top:6px}
 details summary{cursor:pointer;min-height:32px}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+#stPlay svg{width:20px;height:20px;flex:none;fill:currentColor}
+#stPlay{display:inline-flex;align-items:center;gap:8px}
 </style>
 </head>
 <body data-lang="hi">
@@ -184,6 +186,7 @@ details summary{cursor:pointer;min-height:32px}
   <a class="brand" href="#">Rozana <small>रोज़ाना · રોજ</small></a>
   <nav aria-label="Main">
     <a href="#" data-r="">Today</a>
+    <a href="#listen" data-r="listen">Listen</a>
     <a href="#course" data-r="course">Roadmap</a>
     <a href="#abc" data-r="abc">Alphabet</a>
     <a href="#rules" data-r="rules">Rules</a>
@@ -196,6 +199,7 @@ details summary{cursor:pointer;min-height:32px}
 <main id="app"><p class="mute">Loading your course…</p></main>
 <script src="content.js"></script>
 <script src="patterns.js"></script>
+<script src="words.js"></script>
 <script src="syllabus.js"></script>
 <script src="app.js"></script>
 </body>

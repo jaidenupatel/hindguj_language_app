@@ -30,6 +30,7 @@ function buildRegistry() {
   buildPatterns();
   buildAlphabet();
   buildAddons();
+  C.gu.words.forEach((w, i) => { ITEMS['gu-k' + i] = {id: 'gu-k' + i, lang: 'gu', t: w[0], tr: w[1], en: w[3], note: 'Hindi twin: ' + w[2], kind: 'word'}; });
 }
 // Hand-written units are hi-u1, hi-u2…; units Claude drafts from the syllabus are hi-d11, hi-d12….
 function registerUnit(lang, u, ui, drafted) {
@@ -46,8 +47,8 @@ function registerDrafts() {
 }
 
 // ---------- state + storage ----------
-const S = {profile: null, cards: {}, reviews: {}, drafts: {}, mode: 'local', uid: null};
-const defProfile = () => ({v: 1, placed: {hi: false, gu: false}, known: [], pos: {hi: {u: 0, c: 0}, gu: {u: 0, c: 0}}, script: 0, writeNext: 0, lastLang: null, days: [], rate: 0.9, engine: 'claude', sessions: {hi: 0, gu: 0}, abc: {hi: 0, gu: 0}});
+const S = {profile: null, cards: {}, reviews: {}, drafts: {}, stories: {}, mode: 'local', uid: null};
+const defProfile = () => ({v: 1, placed: {hi: false, gu: false}, known: [], pos: {hi: {u: 0, c: 0}, gu: {u: 0, c: 0}}, script: 0, writeNext: 0, lastLang: null, days: [], rate: 0.9, engine: 'claude', sessions: {hi: 0, gu: 0}, abc: {hi: 0, gu: 0}, lis: {hi: {lvl: 3, min: 0}, gu: {lvl: 1, min: 0}, log: []}});
 const LKEY = 'rozana:v1';
 const store = {
   db: null, col: null, pending: new Map(), busy: false,
@@ -65,6 +66,7 @@ const store = {
           const v = d.data();
           if (d.id === 'profile') S.profile = {...defProfile(), ...JSON.parse(JSON.stringify(v))};
           else if (d.id.startsWith('c_')) S.cards[d.id.slice(2)] = {...v};
+          else if (d.id.startsWith('s_')) { try { S.stories[d.id.slice(2)] = JSON.parse(v.json); } catch {} }
           else if (d.id.startsWith('u_')) { try { S.drafts[d.id.slice(2)] = JSON.parse(v.json); } catch {} }
         }
         S.mode = 'sync';
@@ -77,7 +79,7 @@ const store = {
     if (S.mode !== 'sync') {
       try {
         const raw = JSON.parse(localStorage.getItem(LKEY) || 'null');
-        if (raw) { S.profile = {...defProfile(), ...raw.profile}; S.cards = raw.cards || {}; S.drafts = raw.drafts || {}; }
+        if (raw) { S.profile = {...defProfile(), ...raw.profile}; S.cards = raw.cards || {}; S.drafts = raw.drafts || {}; S.stories = raw.stories || {}; }
       } catch {}
       if (!this.db) this.loadLocalReviews();
     }
@@ -85,7 +87,7 @@ const store = {
   },
   saveLocal() {
     if (S.mode === 'sync') return;
-    try { localStorage.setItem(LKEY, JSON.stringify({profile: S.profile, cards: S.cards, drafts: S.drafts})); } catch {}
+    try { localStorage.setItem(LKEY, JSON.stringify({profile: S.profile, cards: S.cards, drafts: S.drafts, stories: S.stories})); } catch {}
   },
   put(docId, data) {
     if (S.mode !== 'sync') { this.saveLocal(); return; }
@@ -93,6 +95,7 @@ const store = {
   },
   saveProfile() { this.put('profile', JSON.parse(JSON.stringify(S.profile))); },
   saveCard(id) { this.put('c_' + id, S.cards[id]); },
+  saveStory(id) { this.put('s_' + id, {json: JSON.stringify(S.stories[id])}); },
   saveDraft(key) { this.put('u_' + key, {json: JSON.stringify(S.drafts[key])}); },
   async flush() {
     if (this.busy) return; this.busy = true;
@@ -342,7 +345,7 @@ Judge it like a friendly native speaker. "correct" if a native would accept it a
 function localDistractors(it, meaning, right, n = 3) {
   const val = x => meaning ? x.en : x.t;
   const seen = new Set([right.toLowerCase()]);
-  const pool = Object.values(ITEMS).filter(x => x.lang === it.lang && (x.kind === 'phrase' || x.kind === 'line') && x.id !== it.id && val(x));
+  const pool = Object.values(ITEMS).filter(x => x.lang === it.lang && (it.kind === 'word' ? x.kind === 'word' : x.kind === 'phrase' || x.kind === 'line') && x.id !== it.id && val(x));
   const L = right.length;
   const scored = pool.map(x => ({v: val(x), s: Math.abs(val(x).length - L) / L + Math.random() * 0.25 - (x.unit === it.unit ? 0.1 : 0)})).sort((a, b) => a.s - b.s);
   const out = [];
@@ -351,7 +354,7 @@ function localDistractors(it, meaning, right, n = 3) {
 }
 async function makeChoices(it, shown, meaning, right, v) {
   if (v && Array.isArray(v.wrong) && v.wrong.length >= 2) return v.wrong.slice(0, 3);
-  if (ai.s) {
+  if (ai.s && it.kind !== 'word') {
     const L = LANG[it.lang].name;
     const prompt = meaning
       ? `A ${L} learner sees "${shown.t}" (${shown.tr}), which means "${right}". Write 3 WRONG English meanings for a multiple-choice question. Each must be about the same length and style as "${right}", look just as plausible, and differ from it in exactly one important detail (a different person, time, place, object, or a negation), so the learner has to really understand the ${L} to choose. Return only JSON: {"wrong":["...","...","..."]}`
@@ -1007,7 +1010,11 @@ function buildSession(lang) {
       for (const it of lesson.items.slice(0, 2)) steps.push({type: 'write', id: it.id, grade: false, fresh: true});
       adv.script = L + 1;
     }
-    adv.pos = nextUnitChunk('gu', steps, L < C.gu.script.length ? 3 : 4);
+    // A few core words each time, and correspondingly fewer phrases, so the total stays small.
+    const nw = C.gu.words.map((w, i) => 'gu-k' + i).filter(id => !S.cards[id]).slice(0, rev.length >= 10 ? 2 : 3);
+    nw.forEach(id => steps.push({type: 'learn', id}));
+    nw.forEach(id => steps.push({type: 'recall', id, mode: 'recognize', first: true}));
+    adv.pos = nextUnitChunk('gu', steps, nw.length ? 2 : L < C.gu.script.length ? 3 : 4);
   }
   const reached = Math.max(-1, ...steps.filter(s => s.unit || (s.id && ITEMS[s.id] && ITEMS[s.id].unit)).map(s => UNITS[s.unit || ITEMS[s.id].unit].index), S.profile.pos[lang].u - 1);
   const np = nextPattern(lang, reached);
@@ -1107,7 +1114,7 @@ function renderSession() {
     html = `<div class="kicker">How it works</div><h1>${esc(u.title)}</h1>${u.notes.map(n => `<div class="note"><h3>${esc(n[0])}</h3><p>${esc(n[1])}</p></div>`).join('')}<div class="row"><button class="btn big" id="nx">Continue</button></div>`;
     bind = () => document.getElementById('nx').onclick = next;
   } else if (st.type === 'learn') {
-    html = `<div class="kicker">New phrase</div>
+    html = `<div class="kicker">${it.kind === 'word' ? 'Core word' : 'New phrase'}</div>
       <div class="row">${sayBtn(it.t, it.lang)}${regTag(it.reg)}</div>
       <div class="big" lang="${it.lang}">${esc(it.t)}</div><div class="tr">${esc(it.tr)}</div><div class="en">${esc(it.en)}</div>
       ${it.note ? `<div class="note">${esc(it.note)}</div>` : ''}${famHTML(it.id)}
@@ -1172,7 +1179,8 @@ function renderSession() {
     } else {
       const d = st.d || p.drills[st.k % p.drills.length];
       html = drillHTML(p, d, {label: st.first || !S.cards[p.id] ? 'Try the pattern' : 'Pattern review', graded});
-      bind = () => bindDrill(p, d, {graded, first: st.first});
+      // Gujarati is the newer language, so a pattern's very first drill is recognition: the choices are already open.
+      bind = () => { bindDrill(p, d, {graded, first: st.first}); if (run.lang === 'gu' && !S.cards[p.id] && st.k === 0) document.getElementById('easier').click(); };
     }
   } else if (st.type === 'whichRule') {
     html = whichRuleHTML(st);
@@ -1273,7 +1281,8 @@ function renderSession() {
       <p class="en">${run.stats.rev} reviewed · ${run.stats.nw} new · about ${mins} min</p>
       ${courseDone ? `<p>You've finished every ${L.name} unit in this version. More units are coming in the next phase.</p>` : ''}
       <p>Tomorrow is ${nextL.name}: <span lang="${nextL.code}" class="${nextL.code}">${esc(nextL.word)}</span>.</p>
-      <div class="row"><a class="btn big" href="#">Back to today</a><a class="btn ghost" href="#course">Look through the course</a></div>`;
+      <div class="panel">${listenMeter(run.lang)}<p class="small">Got five more minutes? Listening is what turns these phrases into conversation.</p><a class="btn big" href="#listen">Listen to a ${L.name} story</a></div>
+      <div class="row"><a class="btn ghost" href="#">Back to today</a></div>`;
     bind = () => {};
   }
   app.innerHTML = sessionFrame(html);
@@ -1375,6 +1384,9 @@ function renderHome() {
     <div class="panel"><h3 style="margin-top:0">Last four weeks</h3><div class="log">${last28.map((l, i) => `<span class="${l}" title="${l ? LANG[l].name : 'no practice'}"></span>`).join('')}</div>
       <p class="small mute" style="margin-top:8px"><span style="color:var(--hi)">■</span> Hindi <span style="color:var(--gu)">■</span> Gujarati</p></div>
   </div>
+  <h2>Understood listening</h2>
+  <div class="panel">${listenMeter('hi')}<div style="height:12px"></div>${listenMeter('gu')}<div class="row"><a class="btn" href="#listen">Listen to a story</a></div>
+    ${replayDue(lang) ? '<p class="small">You have an old story to replay and see how far you\'ve come.</p>' : ''}</div>
   <h2>Also</h2>
   <div class="row"><a class="btn ghost" href="#speak">Make your own sentences</a><a class="btn ghost" href="#write">Free writing practice</a><a class="btn ghost" href="#family">Ask family to check lessons</a><a class="btn ghost" href="#course">See your roadmap</a><a class="btn ghost" href="#abc">Alphabet</a><a class="btn ghost" href="#rules">Grammar rules</a></div>`;
   document.getElementById('start').onclick = () => { override = null; startSession(lang); };
@@ -1587,6 +1599,140 @@ function ensureDrafts() {
   for (const lang of ['hi', 'gu']) if (S.profile.pos[lang].u >= C[lang].units.length - 1) draftUnit(lang, true);
 }
 
+// ---------- listening: stories at your level, and the understood-time counter ----------
+// Rating options: [stored %, label]. Time counts as "understood" from about a third upwards.
+const PCTS = [[15, 'Almost nothing', 'under a third'], [40, 'The gist', 'a third to a half'], [65, 'More than half', 'half to 80%'], [90, 'Nearly everything', 'over 80%']];
+const pctLabel = p => (PCTS.find(x => x[0] === p) || PCTS[1])[1].toLowerCase();
+const TOPICS = {family: 'Family life', cricket: 'Cricket commentary', festival: 'Festivals and culture', faith: 'Temple and epics', song: 'Songs and films', funny: 'Something funny', daily: 'Everyday life'};
+const LIS_LEVELS = ['', '6 very short sentences (3 to 5 words), present tense, with lots of repetition', '8 short sentences (4 to 6 words), simple present, with key words repeated', '10 short sentences, present and simple past, common words only', '12 sentences, past and future mixed, everyday vocabulary', '14 natural sentences with some connected clauses', '16 natural sentences at everyday conversational level, with common idioms', '18 sentences of rich, natural speech with idioms and opinions', '20 sentences as told by a fluent native storyteller, nothing simplified'];
+const lis = lang => { const p = S.profile; if (!p.lis) p.lis = defProfile().lis; return p.lis[lang]; };
+const REPLAY_AFTER = 21 * DAY;
+function logListening(lang, min, pct, src) {
+  const L = lis(lang);
+  if (pct >= 30) L.min = +((L.min || 0) + min).toFixed(1);
+  S.profile.lis.log.push({d: dayKey(), l: lang, m: +min.toFixed(1), p: pct, s: src});
+  S.profile.lis.log = S.profile.lis.log.slice(-300);
+  store.saveProfile();
+}
+const fmtMin = m => m < 60 ? `${Math.round(m)} min` : `${(m / 60).toFixed(1)} h`;
+const weekMin = lang => { const from = dayKey(new Date(Date.now() - 6 * DAY)); return ((S.profile.lis || {}).log || []).filter(x => x.l === lang && x.d >= from && x.p >= 30).reduce((n, x) => n + x.m, 0); };
+function listenMeter(lang) {
+  const m = lis(lang).min || 0, goal = [1, 5, 10, 25, 50, 100, 200, 300, 600, 1000].find(h => h * 60 > m) || 2000;
+  return `<b>${LANG[lang].name}: ${fmtMin(m)} understood</b> <span class="small mute">· ${fmtMin(weekMin(lang))} in the last 7 days · next milestone ${goal} h</span><div class="bar ${lang}"><i style="width:${Math.min(100, m / (goal * 60) * 100)}%"></i></div>`;
+}
+const storyList = lang => Object.entries(S.stories).filter(([, s]) => s.lang === lang && s.runs && s.runs.length).sort((a, b) => b[1].at - a[1].at);
+// A story worth replaying: first heard 3+ weeks ago, not fully understood then, not replayed lately.
+const replayDue = lang => storyList(lang).filter(([, s]) => { const l = s.runs[s.runs.length - 1]; return l.p < 90 && Date.now() - l.at > REPLAY_AFTER; }).pop();
+async function makeStory(lang, topic) {
+  const L = LANG[lang].name, lvl = lis(lang).lvl;
+  const known = shuffle(Object.keys(S.cards).map(id => ITEMS[id]).filter(x => x && x.lang === lang && (x.kind === 'phrase' || x.kind === 'word'))).slice(0, 25).map(x => x.t);
+  const recent = storyList(lang).slice(0, 6).map(([, s]) => s.title).join('; ');
+  const r = await askJSON(`Write a short listening story in natural spoken ${L}, the way people really talk, for a learner. Topic: ${TOPICS[topic]}.
+Difficulty: ${LIS_LEVELS[lvl]}. ${lang === 'gu' ? 'The learner knows everyday Hindi, so words shared with Hindi help, but write real Gujarati.' : 'The learner speaks basic Hindi and knows cricket words.'}
+The learner should be able to follow roughly half to three quarters of it by ear. Make it interesting, with a small surprise or joke. Reuse new words two or three times so they can be guessed from context.
+${known.length ? `Words and phrases they know (use some where they fit): ${known.join(' | ')}.` : ''}${recent ? ` Don't repeat these stories: ${recent}.` : ''}
+Write original text: no real song lyrics or quoted film lines. Script: ${scriptName(lang)}. ${lang === 'gu' ? 'Romanize like: kem cho, mane bhūkh lāgī che.' : 'Romanize simply, like: main ja raha hoon.'}
+Return only JSON: {"title":"short English title that gives nothing away","lines":[["sentence","romanization","English"]],"key":[["word","romanization","English"]],"questions":[{"q":"question in English about what happened","right":"answer","wrong":["same length, plausible","...","..."]}]}
+Give 4 key words that unlock the story and 3 questions about meaning.`);
+  const ok3 = a => Array.isArray(a) ? a.filter(x => Array.isArray(x) && x.length >= 3 && x.slice(0, 3).every(y => typeof y === 'string' && y.trim())).map(x => x.slice(0, 3)) : [];
+  const lines = ok3(r && r.lines);
+  if (lines.length < 4) throw new Error('bad story');
+  const qs = (Array.isArray(r.questions) ? r.questions : []).filter(q => q && q.q && q.right && Array.isArray(q.wrong) && q.wrong.length >= 2).slice(0, 3).map(q => ({q: String(q.q), right: String(q.right), opts: shuffle([String(q.right), ...q.wrong.slice(0, 3).map(String)])}));
+  return {lang, topic, lvl, title: String(r.title || TOPICS[topic]), lines, key: ok3(r.key).slice(0, 5), qs, at: Date.now(), runs: []};
+}
+// Without Claude: the dialogue of a unit you've reached.
+function unitStory(lang) {
+  const us = C[lang].units.slice(0, Math.max(1, S.profile.pos[lang].u + 1));
+  const u = us[Math.floor(Math.random() * us.length)];
+  return {lang, topic: 'unit', lvl: lis(lang).lvl, title: u.title, lines: u.lines.map(l => [l.t, l.tr, l.en]), key: [], qs: [], at: Date.now(), runs: []};
+}
+let li = {lang: null, st: null, id: null, busy: false};
+let playing = null;
+function stopStory() { if (!playing) return; playing.stop = true; if (speech.t && speech.t.stop) { try { speech.t.stop(); } catch {} } if (window.speechSynthesis) speechSynthesis.cancel(); }
+// Plays the story and returns the minutes actually heard.
+async function playStory(s) {
+  const me = playing = {stop: false}, t0 = Date.now(), rate = S.profile.rate || 0.9;
+  const est = s.lines.reduce((n, l) => n + splitWords(l[0]).length, 0) / 100 / rate;
+  let done = false;
+  if (S.profile.engine === 'claude' && speech.t) {
+    try { await speech.t.speak(s.lines.map(l => ({text: l[0], language: s.lang})), {rate}); done = true; } catch (e) { if (e && e.code === 'not_granted') speech.t = null; }
+  }
+  if (!done && !me.stop && window.speechSynthesis) for (const l of s.lines) {
+    if (me.stop) break;
+    speech.device(l[0], s.lang, rate); await sleep(300);
+    while (speechSynthesis.speaking && !me.stop) await sleep(200);
+  }
+  if (playing === me) playing = null;
+  return Math.min((Date.now() - t0) / 60e3, est * 1.8);
+}
+function renderListen() {
+  const lang = li.lang || override || todayLang().lang;
+  document.body.dataset.lang = lang; SAY.length = 0;
+  if (li.st) return renderStory();
+  const rd = replayDue(lang), past = storyList(lang).slice(0, 12);
+  app.innerHTML = `<h1>Listen</h1><p>Short stories at your level. Listen first, without reading. You don't need every word: following the story is what counts.</p>
+    <div class="tabs" role="group" aria-label="Language">${['hi', 'gu'].map(l => `<button data-l="${l}" aria-pressed="${l === lang}">${LANG[l].name}</button>`).join('')}</div>
+    <div class="panel">${listenMeter(lang)}<p class="small mute" style="margin-bottom:0">This counts time spent on ${LANG[lang].name} you could mostly follow. It grows as you listen, here or anywhere else.</p></div>
+    ${rd ? `<div class="trick"><span class="kicker">Then and now</span><p>On ${new Date(rd[1].runs[0].at).toLocaleDateString()} you followed ${pctLabel(rd[1].runs[0].p)} of “${esc(rd[1].title)}”. How much do you follow now?</p><button class="btn" data-story="${esc(rd[0])}">Listen again</button></div>` : ''}
+    <h2>New story</h2>${li.busy ? '<p class="mute">Claude is writing a story at your level…</p>' : ai.s
+      ? `<div class="row">${Object.entries(TOPICS).map(([k, v]) => `<button class="btn ghost" data-topic="${k}">${v}</button>`).join('')}</div><p class="small mute">Level ${lis(lang).lvl} of 8. It moves up or down with how much you follow.</p>`
+      : '<div class="row"><button class="btn" id="unitSt">Listen to a unit dialogue</button></div><p class="small mute">New stories need Claude, which works when you open Rozana on claude.ai while signed in.</p>'}
+    <h2>Listened somewhere else?</h2><p class="small mute">Family talk, a show, or match commentary in ${LANG[lang].name} counts too, as long as you were paying attention and not reading English subtitles.</p>
+    <div class="row"><label>Minutes <input type="number" id="logMin" min="1" max="600" inputmode="numeric" style="width:90px"></label><label>I followed <select id="logPct">${PCTS.map(([v, a, b]) => `<option value="${v}" ${v === 40 ? 'selected' : ''}>${a} (${b})</option>`).join('')}</select></label><button class="btn ghost" id="logGo">Add</button></div>
+    ${past.length ? `<h2>Your stories</h2><div class="units">${past.map(([id, s]) => `<button class="btn ghost" style="justify-content:space-between;text-align:left" data-story="${esc(id)}"><span>${esc(s.title)}</span><span class="small mute">${s.runs.map(r => pctLabel(r.p)).slice(-3).join(' → ')}</span></button>`).join('')}</div>` : ''}`;
+  app.querySelectorAll('[data-l]').forEach(b => b.onclick = () => { li.lang = b.dataset.l; renderListen(); });
+  const open = (s, id) => { li.st = s; li.id = id; li.heard = 0; li.plays = 0; li.text = false; li.pct = 0; li.ans = {}; if (route() === 'listen') { renderListen(); window.scrollTo(0, 0); } };
+  app.querySelectorAll('[data-story]').forEach(b => b.onclick = () => open(S.stories[b.dataset.story], b.dataset.story));
+  app.querySelectorAll('[data-topic]').forEach(b => b.onclick = async () => {
+    if (li.busy) return; li.busy = true; renderListen();
+    let s = null, err = null;
+    try { s = await makeStory(lang, b.dataset.topic); } catch (e) { err = e; }
+    li.busy = false;
+    if (s) open(s, lang + '_' + s.at); else { toast(err && err.code === 'rate_limited' ? 'Claude is busy. Try again in a moment.' : 'Claude could not write a story just now. Try again.'); if (route() === 'listen') renderListen(); }
+  });
+  const us = document.getElementById('unitSt'); if (us) us.onclick = () => { const s = unitStory(lang); open(s, lang + '_' + s.at); };
+  document.getElementById('logGo').onclick = () => {
+    const m = +document.getElementById('logMin').value, p = +document.getElementById('logPct').value;
+    if (!(m >= 1 && m <= 600)) { toast('Enter how many minutes, from 1 to 600.'); return; }
+    logListening(lang, m, p, 'outside');
+    toast(p >= 30 ? `Added ${m} minutes.` : 'Noted, but it doesn\'t count yet: try something easier next time.'); renderListen();
+  };
+}
+function renderStory() {
+  const s = li.st, lang = s.lang, rated = li.pct > 0, first = s.runs[0], prev = s.runs.length > (rated ? 1 : 0) ? first : null;
+  document.body.dataset.lang = lang;
+  app.innerHTML = `<div class="row"><button class="linkish" id="stBack">← All stories</button></div><h1>${esc(s.title)}</h1>
+    ${s.key.length && !rated ? `<div class="note small"><b>Words that help:</b> ${s.key.map(k => `<span lang="${lang}">${esc(k[0])}</span> (${esc(k[1])}) ${esc(k[2])}`).join(' · ')}</div>` : ''}
+    <div class="row"><button class="btn big" id="stPlay">${ICON} ${playing ? 'Stop' : li.plays ? 'Listen again' : 'Listen'}</button>${rated ? '' : `<button class="btn ghost" id="stText">${li.text ? 'Hide' : 'Show'} the ${LANG[lang].name} text</button>`}</div>
+    ${rated ? '' : `<p class="small mute">${li.plays ? 'Once or twice more helps. Read along only after you have tried by ear.' : 'Just listen the first time. Guess from the words you know.'} The English comes at the end.</p>`}
+    ${li.text || rated ? `<div class="lines">${s.lines.map(l => `<div class="line">${sayBtn(l[0], lang)}<div class="t" lang="${lang}">${esc(l[0])}</div><div class="tr">${esc(l[1])}</div>${rated ? `<div class="en">${esc(l[2])}</div>` : ''}</div>`).join('')}</div>` : ''}
+    ${li.plays && s.qs.length ? `<h2>What happened?</h2>${s.qs.map((q, i) => `<p style="margin-bottom:4px"><b>${esc(q.q)}</b></p><div class="opts">${q.opts.map((o, j) => { const a = li.ans[i]; return `<button data-q="${i}" data-j="${j}" ${a != null ? 'disabled' : ''} class="${a != null && o === q.right ? 'right' : a === j ? 'wrong' : ''}">${esc(o)}</button>`; }).join('')}</div>`).join('')}` : ''}
+    ${li.plays && !rated ? `<h2>How much did you follow?</h2><p class="small mute">By ear, before reading. A rough guess is fine: it sets the level of your next story.</p><div class="opts" id="stPct">${PCTS.map(([v, a, b]) => `<button data-pct="${v}"><b>${a}</b> <span class="small mute">${b}</span></button>`).join('')}</div>` : ''}
+    ${rated ? `<div class="trick"><p>${prev ? `<b>First time: ${pctLabel(prev.p)}. Now: ${pctLabel(li.pct)}.</b> ` : ''}${li.pct >= 30 ? `${li.credit < 1 ? 'Under a minute' : fmtMin(li.credit)} added to your understood ${LANG[lang].name}.` : 'That one was too hard, so it isn\'t counted. The next story will be easier.'}</p></div>
+      <div class="row"><button class="btn big" id="stDone">Another story</button></div>` : ''}`;
+  document.getElementById('stBack').onclick = () => { stopStory(); li.st = null; renderListen(); };
+  document.getElementById('stPlay').onclick = async () => {
+    if (playing) { stopStory(); return; }
+    const p = playStory(s); renderStory();
+    const m = await p;
+    if (li.st !== s) return;
+    if (li.pct) { if (li.pct >= 30 && m > 0.05) logListening(lang, m, li.pct, 'story'); } else li.heard += m;
+    if (m > 0.05) li.plays++; else toast('No sound played. Check the voice in Settings.');
+    if (route() === 'listen') renderStory();
+  };
+  const tx = document.getElementById('stText'); if (tx) tx.onclick = () => { li.text = !li.text; renderStory(); };
+  app.querySelectorAll('[data-q]').forEach(b => b.onclick = () => { li.ans[b.dataset.q] = +b.dataset.j; renderStory(); });
+  app.querySelectorAll('[data-pct]').forEach(b => b.onclick = () => {
+    const isNew = !s.runs.length;
+    li.pct = +b.dataset.pct; li.credit = li.heard;
+    s.runs.push({at: Date.now(), p: li.pct}); S.stories[li.id] = s; store.saveStory(li.id);
+    const L = lis(lang);
+    if (isNew && s.topic !== 'unit') L.lvl = Math.min(8, Math.max(1, L.lvl + (li.pct < 30 ? -1 : li.pct >= 80 ? 1 : 0)));
+    logListening(lang, li.heard, li.pct, 'story'); renderStory();
+  });
+  const dn = document.getElementById('stDone'); if (dn) dn.onclick = () => { stopStory(); li.st = null; renderListen(); window.scrollTo(0, 0); };
+}
+
 // ---------- roadmap ----------
 const LEVELS = {A1: 'Basics', A2: 'Getting comfortable', B1: 'Everyday conversations', B2: 'Real-world fluency', C1: 'Advanced and nuanced'};
 let courseLang = null, openNode = null;
@@ -1782,6 +1928,7 @@ function render() {
   }
   if (activePad && r !== 'session' && r !== 'write') { activePad.stop(); activePad = null; }
   dict.stop();
+  if (r !== 'listen') stopStory();
   if (r === 'session') return run ? renderSession() : (location.hash = '');
   if (r === 'placement') return pl ? renderPlacement() : (location.hash = '');
   if (r === 'course') return renderCourse();
@@ -1789,6 +1936,7 @@ function render() {
   if (r === 'speak') return renderSpeak();
   if (r === 'rules') return renderRules();
   if (r === 'abc') return renderAbc();
+  if (r === 'listen') return renderListen();
   if (r === 'family') return renderFamily();
   if (r === 'settings') return renderSettings();
   renderHome();
