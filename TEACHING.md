@@ -12,6 +12,9 @@ the scheduler or the course content. Keep it up to date when the learner gives n
 - **Multiple choice must not be guessable** from length or obviously wrong options.
 - **Handwriting:** judge letters, joins and stroke order, never neatness.
 - **Useful content:** what people really say, plus cricket commentary, songs, culture and religion.
+- **Random order:** teach and check new phrases and letters in random order, so they're remembered for
+  themselves and not by their position. (The alphabet rows are the exception: there the order is the lesson.)
+- **A light streak** for daily use, with rest days so one missed day doesn't undo it. Never guilt-trip.
 
 ## Principles Claude applies (general learning science, not from the videos)
 1. **Small daily dose.** About 5–10 minutes. On a heavy review day, teach less that day
@@ -34,7 +37,7 @@ getting harder. Streaks, units and minutes in an app don't measure that.
 
 | What the video says | In Rozana |
 |---|---|
-| Streaks, levels and grades are the "wrong scoreboard" ([0:23](https://www.youtube.com/watch?v=dMTji4Rg4-U&t=23s)) | Home and Listen show **understood listening time**; no streaks |
+| Streaks, levels and grades are the "wrong scoreboard" ([0:23](https://www.youtube.com/watch?v=dMTji4Rg4-U&t=23s)) | Home and Listen show **understood listening time**. The streak, added later at the learner's request, is only a habit cue, not a measure of progress |
 | People quit around week 4-5, when progress stops being felt ([23:33](https://www.youtube.com/watch?v=dMTji4Rg4-U&t=1413s)). A checkable sign of progress helps | **Then and now**: a story not fully understood comes back 3+ weeks later, with the old and new rating side by side |
 | Time counts when you follow roughly 30-50% or more ([47:40](https://www.youtube.com/watch?v=dMTji4Rg4-U&t=2860s)) | Rated after each story. Under about a third isn't counted and the next story is easier; over 80% makes it harder |
 | Native-language subtitles turn listening into reading ([50:04](https://www.youtube.com/watch?v=dMTji4Rg4-U&t=3004s)) | Audio first, then optional script; English only after rating |

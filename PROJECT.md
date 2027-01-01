@@ -8,7 +8,7 @@ Read this first in any new session working on Rozana.
 - Gujarati: understands basics by ear, can't read the script yet.
 - **Natural, spoken language** that people actually use (registers, Hinglish, filler words, regional usage), not formal textbook language.
 - **5–10 minutes a day**, alternating languages day by day.
-- Not much interest in game elements (streaks, points).
+- First wanted no game elements. In January 2027 they asked for a **little** gamification: a streak, to build a daily habit. Keep it light.
 - Wants to **form their own sentences**, not repeat the same fixed phrases, but **built up gradually**: parts of sentences first, then translating bigger sentences. Open-ended situations felt too advanced early on.
 - **Learns best through grammar patterns and tricks** (for example "add ने in the past with verbs that take an object"). They're strong at grammar in other languages, so explicit rules, patterns and memory tricks should be central.
 - **Handwriting on a touchscreen is never neat.** Writing practice should focus on which characters are which, how and when they combine, and stroke order, not on matching the guide exactly.
@@ -93,6 +93,10 @@ The Sentences page offers all three levels and marks the recommended one.
 - End-of-session listening reuses the phrases learned that day.
 
 **Writing check:** the image sent to Claude is cropped to the writing and redrawn with thick, even strokes. Claude is told to assume the intended word and to accept it if a native reader would agree the letters are right. A missing or crooked top line, wobbly or uneven letters never count. Only a swapped, missing or misplaced letter or sign gives "Nearly there".
+
+**Streak** (`streakStep`, `profile.streak` = `{n, rest, last, best}`): days with a finished session in either language. Rest days cover missed days automatically: start with 1, earn 1 per 7 days, hold at most 2. Extra rounds on the same day don't add. Shown on Today and on the done screen, with a few milestones. First built from the saved `profile.days`.
+
+**Random order:** reviews, new phrases, new words and script-lesson letters are shuffled each session. Items are still *chosen* in teaching order. First checks of today's words and phrases are pooled and shuffled after all of them are taught (`mixChecks`), and up to 3 new letters are asked again near the end, in the other direction. Alphabet rows stay in order, because the order is what they teach.
 
 **Listening** (`#listen`, from video 1 in TEACHING.md):
 - Claude writes a short story at the learner's level (`profile.lis.<lang>.lvl`, 1–8) on a chosen topic, reusing known words. Audio first, script optional, English only after the learner rates how much they followed. The rating moves the level.

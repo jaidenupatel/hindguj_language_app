@@ -937,6 +937,40 @@ const regTag = r => r ? `<span class="tag ${esc(r)}">${esc(r)}</span>` : '';
 
 // ---------- session ----------
 let run = null;
+// Streak: days with a finished session, either language. Rest days cover missed days: you start with one,
+// earn one per 7 days and hold at most 2.
+const MILESTONES = [3, 7, 14, 30, 50, 100, 200, 365, 500, 1000];
+const dayNum = k => { const [y, m, d] = k.split('-').map(Number); return Math.round(Date.UTC(y, m - 1, d) / DAY); };
+function streakStep(s, day) {
+  const missed = s.last ? dayNum(day) - dayNum(s.last) - 1 : 0;
+  if (s.last && missed < 0) return s;  // already counted (or the clock went back)
+  const alive = s.n > 0 && missed <= s.rest;
+  const n = alive ? s.n + 1 : 1;
+  let rest = alive ? s.rest - missed : 1;
+  if (n % 7 === 0) rest = Math.min(2, rest + 1);
+  return {n, rest, last: day, best: Math.max(s.best, n)};
+}
+// The first time, the streak is worked out from the practice days already saved.
+function getStreak() {
+  const p = S.profile;
+  if (!p.streak) p.streak = [...new Set(p.days.map(x => x.d))].sort().reduce(streakStep, {n: 0, rest: 1, last: null, best: 0});
+  return p.streak;
+}
+function streakNow() {
+  const s = getStreak(), missed = s.last ? Math.max(0, dayNum(dayKey()) - dayNum(s.last) - 1) : 0;
+  return {...s, missed, n: missed > s.rest ? 0 : s.n, done: s.last === dayKey()};
+}
+const nDays = n => `${n} day${n === 1 ? '' : 's'}`;
+function streakPanel() {
+  const s = streakNow();
+  const week = [6, 5, 4, 3, 2, 1, 0].map(i => { const d = new Date(); d.setDate(d.getDate() - i); const e = S.profile.days.filter(x => x.d === dayKey(d)).pop(); return `<span class="${e ? e.l : ''}${i ? '' : ' now'}"><i aria-hidden="true">${e ? '✓' : ''}</i>${d.toLocaleDateString('en', {weekday: 'short'})}<b class="sr">${e ? ', practised' : ', no practice'}</b></span>`; }).join('');
+  const msg = s.done ? 'Today is done. See you tomorrow.'
+    : !s.n ? (s.best ? `Start a new one today. Everything you learned is still here. Your best is ${nDays(s.best)}.` : 'Finish a session to start your streak.')
+    : s.missed ? `You missed ${s.missed === 1 ? 'a day' : nDays(s.missed)}, and your rest ${s.missed === 1 ? 'day covers it' : 'days cover them'}. Practise today to keep going.`
+    : `Finish today's session to make it ${s.n + 1}.`;
+  return `<div class="panel streak"><div class="snum"><b>${s.n}</b><span>day streak</span></div><div><div class="week">${week}</div><p class="small" style="margin:8px 0 0">${msg}</p>
+    ${s.n ? `<p class="small mute" style="margin:2px 0 0">Rest days left: ${s.rest - s.missed} · best: ${nDays(s.best)}</p>` : ''}</div></div>`;
+}
 function todayLang() {
   const t = dayKey();
   const done = S.profile.days.filter(x => x.d === t);
@@ -972,17 +1006,29 @@ function nextUnitChunk(lang, steps, n) {
   const u = units[p.u];
   if (p.c === 0) { steps.push({type: 'dialogue', unit: u.id}); if (u.notes && u.notes.length) steps.push({type: 'notes', unit: u.id}); }
   const chunk = u.cards.slice(p.c, p.c + n);
-  const fresh = chunk.filter(c => !S.cards[c.id]);
+  const fresh = shuffle(chunk.filter(c => !S.cards[c.id]));
   fresh.forEach(c => steps.push({type: 'learn', id: c.id}));
   fresh.forEach(c => steps.push({type: 'recall', id: c.id, mode: 'recognize', first: true}));
   const nc = p.c + n;
   return nc >= u.cards.length ? {u: p.u + 1, c: 0} : {u: p.u, c: nc};
 }
+// First checks of everything new today (words and phrases together) come after all of it has been taught,
+// in random order, and never starting with the one seen last. Otherwise the order gives the answers away.
+function mixChecks(steps) {
+  const isCheck = s => s.type === 'recall' && s.first;
+  const learned = steps.filter(s => s.type === 'learn');
+  let checks = shuffle(steps.filter(isCheck));
+  if (checks.length < 2) return;
+  if (checks[0].id === learned[learned.length - 1].id) checks.push(checks.shift());
+  const rest = steps.filter(s => !isCheck(s));
+  rest.splice(rest.findLastIndex(s => s.type === 'learn') + 1, 0, ...checks);
+  steps.splice(0, steps.length, ...rest);
+}
 function buildSession(lang) {
   const now = Date.now(), steps = [], adv = {};
   const rev = dueIds(lang, now + DAY, 15);
   const od = dueIds(other(lang), now, 4);
-  for (const id of [...rev, ...od]) steps.push(reviewStep(id));
+  for (const id of shuffle([...rev, ...od])) steps.push(reviewStep(id));
   const inSession = new Set(steps.map(s => s.id));
   const ar = S.profile.abc[lang] || 0;
   const scriptReady = lang === 'hi' || S.profile.script >= C.gu.script.length;
@@ -1007,15 +1053,16 @@ function buildSession(lang) {
       const lesson = C.gu.script[L];
       steps.push({type: 'letters', lesson: L});
       for (const it of shuffle(lesson.items)) if (!S.cards[it.id]) steps.push({type: 'quiz', id: it.id});
-      for (const it of lesson.items.slice(0, 2)) steps.push({type: 'write', id: it.id, grade: false, fresh: true});
+      for (const it of shuffle(lesson.items).slice(0, 2)) steps.push({type: 'write', id: it.id, grade: false, fresh: true});
       adv.script = L + 1;
     }
     // A few core words each time, and correspondingly fewer phrases, so the total stays small.
-    const nw = C.gu.words.map((w, i) => 'gu-k' + i).filter(id => !S.cards[id]).slice(0, rev.length >= 10 ? 2 : 3);
+    const nw = shuffle(C.gu.words.map((w, i) => 'gu-k' + i).filter(id => !S.cards[id]).slice(0, rev.length >= 10 ? 2 : 3));
     nw.forEach(id => steps.push({type: 'learn', id}));
     nw.forEach(id => steps.push({type: 'recall', id, mode: 'recognize', first: true}));
     adv.pos = nextUnitChunk('gu', steps, nw.length ? 2 : L < C.gu.script.length ? 3 : 4);
   }
+  mixChecks(steps);
   const reached = Math.max(-1, ...steps.filter(s => s.unit || (s.id && ITEMS[s.id] && ITEMS[s.id].unit)).map(s => UNITS[s.unit || ITEMS[s.id].unit].index), S.profile.pos[lang].u - 1);
   const np = nextPattern(lang, reached);
   if (np) {
@@ -1036,7 +1083,10 @@ function buildSession(lang) {
   }
   const known = Object.keys(S.cards).filter(id => ITEMS[id] && ITEMS[id].lang === lang && ITEMS[id].kind === 'phrase' && !inSession.has(id));
   const today = steps.filter(s => s.type === 'learn').map(s => s.id);
-  for (const id of [...shuffle(today), ...shuffle(known)].slice(0, Math.max(2, Math.min(3, today.length)))) steps.push({type: 'listen', id});
+  const last = [...shuffle(today), ...shuffle(known)].slice(0, Math.max(2, Math.min(3, today.length))).map(id => ({type: 'listen', id}));
+  // Today's new letters come back once more, asked the other way round and mixed in with the listening.
+  const newLetters = steps.filter(s => s.type === 'quiz').map(s => s.id);
+  steps.push(...shuffle([...last, ...shuffle(newLetters).slice(0, 3).map(id => ({type: 'quiz', id, back: true}))]));
   steps.push({type: 'done'});
   return {lang, steps, i: 0, adv, stats: {rev: rev.length + od.length, nw: 0, start: Date.now()}, again: []};
 }
@@ -1052,7 +1102,9 @@ function finishSession() {
   if (a.writeNext != null) p.writeNext = a.writeNext;
   if (a.script != null) p.script = Math.max(p.script, a.script);
   if (a.abc != null) p.abc[run.lang] = Math.max(p.abc[run.lang] || 0, a.abc);
-  const t = dayKey();
+  const t = dayKey(), before = getStreak();
+  p.streak = streakStep(before, t);
+  run.streak = p.streak === before ? null : {...p.streak, back: p.streak.n === 1 && before.n > 1};
   if (!p.days.some(x => x.d === t && x.l === run.lang)) p.days.push({d: t, l: run.lang});
   p.days = p.days.slice(-180);
   p.lastLang = run.lang;
@@ -1232,7 +1284,7 @@ function renderSession() {
   } else if (st.type === 'letters') {
     const lesson = C.gu.script[st.lesson];
     html = `<div class="kicker">Gujarati script · lesson ${st.lesson + 1} of ${C.gu.script.length}</div><h1>${esc(lesson.title)}</h1><p>${esc(lesson.note)}</p>
-      <div class="letters">${lesson.items.map(x => `<button class="letter" data-ex="${esc(x.id)}"><span class="g gu" lang="gu">${esc(x.t)}</span><span class="d">= ${esc(x.dev)} <span class="mute">${esc(x.sound)}</span></span><span class="gu" lang="gu">${esc(x.ex)}</span><span class="small mute">${esc(x.extr)}, ${esc(x.exen)}</span></button>`).join('')}</div>
+      <div class="letters">${(st.order = st.order || shuffle(lesson.items)).map(x => `<button class="letter" data-ex="${esc(x.id)}"><span class="g gu" lang="gu">${esc(x.t)}</span><span class="d">= ${esc(x.dev)} <span class="mute">${esc(x.sound)}</span></span><span class="gu" lang="gu">${esc(x.ex)}</span><span class="small mute">${esc(x.extr)}, ${esc(x.exen)}</span></button>`).join('')}</div>
       <p class="small mute">Tap a letter to hear its example word.</p>
       <div class="row"><button class="btn big" id="nx">I've looked at them all</button></div>`;
     bind = () => {
@@ -1243,15 +1295,16 @@ function renderSession() {
     const lesson = C.gu.script[it.lesson];
     const pool = shuffle(lesson.items.filter(x => x.id !== it.id)).slice(0, 3);
     const opts = shuffle([it, ...pool]);
-    html = `<div class="kicker">Letter check</div><div class="huge gu" lang="gu">${esc(it.t)}</div><p class="mute">Which Devanagari letter is this?</p>
-      <div class="opts">${opts.map(o => `<button data-o="${esc(o.id)}" style="font-size:28px">${esc(o.dev)}</button>`).join('')}</div>
+    html = `<div class="kicker">${st.back ? 'Letter check · again' : 'Letter check'}</div><div class="huge${st.back ? '' : ' gu'}" lang="${st.back ? 'hi' : 'gu'}">${esc(st.back ? it.dev : it.t)}</div><p class="mute">${st.back ? 'Which Gujarati letter is this?' : 'Which Devanagari letter is this?'}</p>
+      <div class="opts">${opts.map(o => `<button data-o="${esc(o.id)}" style="font-size:28px" lang="${st.back ? 'gu' : 'hi'}">${esc(st.back ? o.t : o.dev)}</button>`).join('')}</div>
       <div id="fb"></div><div class="row"><button class="btn big" id="nx" hidden>Next</button></div>`;
     bind = () => {
       app.querySelectorAll('[data-o]').forEach(b => b.onclick = () => {
         const ok = b.dataset.o === it.id;
         app.querySelectorAll('[data-o]').forEach(x => { x.disabled = true; if (x.dataset.o === it.id) x.classList.add('right'); });
         if (!ok) b.classList.add('wrong');
-        grade(it.id, ok ? 3 : 1); run.stats.nw++;
+        // The second check only counts when it's missed, so a letter isn't promoted twice in one day.
+        if (!st.back) { grade(it.id, ok ? 3 : 1); run.stats.nw++; } else if (!ok) grade(it.id, 1);
         document.getElementById('fb').innerHTML = `<div class="row">${sayBtn(it.ex, 'gu')}<span class="gu" lang="gu" style="font-size:28px">${esc(it.ex)}</span><span class="tr">${esc(it.sound)} · ${esc(it.extr)}, ${esc(it.exen)}</span></div>`;
         const nx = document.getElementById('nx'); nx.hidden = false; nx.onclick = next; nx.focus();
       });
@@ -1280,6 +1333,7 @@ function renderSession() {
     html = `<div class="kicker">Done for today</div><h1>शाबाश! ${run.lang === 'gu' ? '<span class="gu">સરસ!</span>' : ''}</h1>
       <p class="en">${run.stats.rev} reviewed · ${run.stats.nw} new · about ${mins} min</p>
       ${courseDone ? `<p>You've finished every ${L.name} unit in this version. More units are coming in the next phase.</p>` : ''}
+      ${run.streak ? `<div class="trick"><p><b>${nDays(run.streak.n)} in your streak.</b> ${MILESTONES.includes(run.streak.n) ? `That's a milestone: ${nDays(run.streak.n)} of Hindi and Gujarati.` : run.streak.back ? 'Good to have you back. Nothing you learned was lost.' : (m => m ? `Next milestone: ${nDays(m)}.` : '')(MILESTONES.find(x => x > run.streak.n))}${run.streak.n % 7 === 0 ? ` Rest days ready: ${run.streak.rest}.` : ''}</p></div>` : ''}
       <p>Tomorrow is ${nextL.name}: <span lang="${nextL.code}" class="${nextL.code}">${esc(nextL.word)}</span>.</p>
       <div class="panel">${listenMeter(run.lang)}<p class="small">Got five more minutes? Listening is what turns these phrases into conversation.</p><a class="btn big" href="#listen">Listen to a ${L.name} story</a></div>
       <div class="row"><a class="btn ghost" href="#">Back to today</a></div>`;
@@ -1377,6 +1431,7 @@ function renderHome() {
     </div>
     <div class="word ${lang}" lang="${lang}" aria-hidden="true">${esc(L.word)}</div>
   </section>
+  ${streakPanel()}
   <div class="grid2">
     ${['hi', 'gu'].map(l => { const s = l === lang ? st : sg; const extra = l === 'gu' ? `<p class="small">Script: lesson ${Math.min(S.profile.script, C.gu.script.length)} of ${C.gu.script.length} done</p><div class="bar gu"><i style="width:${S.profile.script / C.gu.script.length * 100}%"></i></div>` : `<p class="small">Writing drills: ${Math.min(S.profile.writeNext, C.hi.writing.length)} of ${C.hi.writing.length}</p><div class="bar hi"><i style="width:${S.profile.writeNext / C.hi.writing.length * 100}%"></i></div>`;
       return `<div class="panel"><h3 style="margin-top:0">${LANG[l].name} <span class="${l} mute" lang="${l}">${esc(LANG[l].word)}</span></h3>
