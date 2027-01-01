@@ -149,6 +149,16 @@ The Sentences page offers all three levels and marks the recommended one.
 - Listening built on real media.
 - Regional notes. Not yet known: which region the family's Gujarati is from.
 
+**Opening Rozana to more people** (learner's ideas, January 2027; not started, in suggested order):
+1. **Start screen:** choose one or more languages (not always both), take a level test for each, and start at that level. First case: a family member with much stronger Gujarati than the learner and weaker Hindi. The test must go beyond A1–A2, and sessions must stop assuming that Hindi is the stronger language (Gujarati script lessons use Devanagari, core words use Hindi twins) or that days alternate.
+2. **Personalization:** the app was tuned to one learner (patterns and tricks first). Let people choose how they learn (patterns, listening, conversation, script or no script), their goal, interests and minutes per day, and adjust from results.
+3. **Feedback button** on every page, sending the page, the item and a note.
+4. **Standalone website** with accounts and synced progress. The claude.ai artifact isn't enough: people outside the owner's organization can't save progress or use the Claude features through a public link (checked in Claude's help pages, January 2027). Needs hosting, login and a database, and a server that holds the Claude API key, with per-user limits. Also a privacy page.
+5. **Language packs:** move everything language-specific (script, syllabus, patterns, words, voices, romanization rules) into one folder per language, so adding one needs no logic changes. Every pack needs a native-speaker check.
+6. **Be the best for South Asian languages:** research what people dislike in language apps and keep testing ideas with real users.
+
+**Reminders:** the learner asked to be reminded of these. After finishing a task, name the next open item in one line.
+
 **Later, with outside services** (the learner is okay with this):
 - Azure or Google speech for pronunciation scores at the sound level (retroflex vs dental, aspiration).
 - Better Gujarati voices.

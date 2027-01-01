@@ -227,7 +227,7 @@ async function askJSON(prompt) {
 }
 async function moreExamples(item, out, btn) {
   if (!ai.s) return;
-  btn.disabled = true; out.hidden = false; out.textContent = 'Asking Claude for natural examples…';
+  btn.disabled = true; out.hidden = false; out.textContent = 'Generating examples…';
   const L = LANG[item.lang].name;
   const prompt = `You are a native ${L} speaker helping a learner sound natural, not textbook-formal. The phrase: "${item.t}" (${item.tr}), meaning "${item.en}", register: ${item.reg}. ${item.note ? 'Teacher note: ' + item.note : ''}
 Give 3 short example sentences that people actually say in everyday spoken ${L}, using this phrase or its pattern. Match the register. Mix in English words only where natives normally do. Write ${L} in ${item.lang === 'hi' ? 'Devanagari' : 'Gujarati'} script.
@@ -238,14 +238,14 @@ Return only JSON: {"examples":[{"t":"sentence in script","tr":"simple romanizati
     out.innerHTML = ex.map(x => `<div class="line">${sayBtn(String(x.t || ''), item.lang)}<div class="t">${esc(x.t)}</div><div class="tr">${esc(x.tr)}</div><div class="en">${esc(x.en)}</div></div>`).join('') + '<p class="small mute">Written by Claude: double-check with family.</p>';
     out.classList.add('lines');
   } catch (e) {
-    out.textContent = e && e.code === 'rate_limited' ? 'Claude is busy right now. Try again later.' : 'Could not get examples right now.';
+    out.textContent = e && e.code === 'rate_limited' ? 'Busy right now. Try again later.' : 'Could not get examples right now.';
   }
   btn.disabled = false;
 }
 async function checkWriting(item, pad, out, btn) {
   if (!ai.s || !ai.img) return;
   if (pad.empty()) { toast('Write something first.'); return; }
-  btn.disabled = true; out.hidden = false; out.textContent = 'Claude is looking at your writing…';
+  btn.disabled = true; out.hidden = false; out.textContent = 'Checking…';
   const L = LANG[item.lang].name;
   const target = item.t;
   const prompt = `A learner practising ${L} handwriting with a finger or mouse on a touchscreen was asked to write "${target}"${item.tr ? ` (${item.tr})` : ''}${item.en ? `, meaning "${item.en}"` : ''}. The image shows their writing, cropped and redrawn with thick even lines.
@@ -260,7 +260,7 @@ Reply in two lines. Line 1: just CORRECT, CLOSE or NOT YET. Line 2: for CLOSE or
     const [label, cls] = v === 'CORRECT' ? ['Looks right ✓', 'ok'] : v === 'CLOSE' ? ['Nearly there', 'mid'] : v ? ['Not yet', 'bad'] : ['', ''];
     out.innerHTML = `${label ? `<b class="verdict ${cls}">${label}</b> ` : ''}${esc(m ? t.slice(m[0].length) : t)}`;
   } catch (e) {
-    out.textContent = e && e.code === 'rate_limited' ? 'Claude is busy right now. Try again later.' : 'Could not check right now.';
+    out.textContent = e && e.code === 'rate_limited' ? 'Busy right now. Try again later.' : 'Could not check right now.';
   }
   btn.disabled = false;
 }
@@ -274,7 +274,7 @@ Return only JSON: {"parts":[{"c":"one character, half letter or vowel sign","nam
     const parts = Array.isArray(r && r.parts) ? r.parts.slice(0, 8) : [];
     out.innerHTML = `${parts.map(x => `<div class="row" style="align-items:flex-start;flex-wrap:nowrap"><span class="big" lang="${item.lang}" style="font-size:34px;min-width:52px">${esc(x.c)}</span><div><b>${esc(x.name)}</b><div class="small">${esc(x.strokes)}</div></div></div>`).join('')}
       ${r.combine ? `<p class="small"><b>Putting it together:</b> ${esc(r.combine)}</p>` : ''}${r.trick ? `<p class="small"><b>Trick:</b> ${esc(r.trick)}</p>` : ''}<p class="small mute">Explained by Claude.</p>`;
-  } catch (e) { out.textContent = e && e.code === 'rate_limited' ? 'Claude is busy right now. Try again later.' : 'Could not explain right now.'; }
+  } catch (e) { out.textContent = e && e.code === 'rate_limited' ? 'Busy right now. Try again later.' : 'Could not explain right now.'; }
   btn.disabled = false;
 }
 
@@ -335,7 +335,7 @@ Verdict: "correct" if they clearly understood (any wording counts), "close" if t
       : `You are checking a ${L} learner's speaking. They had to say, in natural everyday ${L}: "${it.en}"${it.reg ? ` (register: ${it.reg})` : ''}. One model answer: "${it.t}" (${it.tr}). Their answer, typed in ${scriptName(it.lang)} or English letters, or from speech recognition with spelling mistakes: "${answer}".
 Judge it like a friendly native speaker. "correct" if a native would accept it as a natural way to say this (other wordings are fine; ignore spelling and romanization differences), "close" if understandable but with a grammar slip or unnatural wording, "wrong" if the meaning is off. Feedback: one or two short sentences. If close or wrong, give the most natural fix of THEIR sentence. Return only JSON: {"verdict":"correct|close|wrong","feedback":"...","fix":{"t":"in ${scriptName(it.lang)}","tr":"romanization"}}`;
     try { const r = await askJSON(prompt); if (r && r.verdict) return r; }
-    catch (e) { if (e && e.code === 'rate_limited') toast('Claude is busy, so this was checked more simply.'); }
+    catch (e) { if (e && e.code === 'rate_limited') toast('Busy right now, so this was checked more simply.'); }
   }
   const v = localJudge(answer, kind === 'meaning' ? shown.en : it.tr);
   return {verdict: v, feedback: v === 'correct' ? 'Looks right.' : 'Compare with the answer below.'};
@@ -393,7 +393,7 @@ function renderRecall(st, it, L) {
   const ph = meaning ? (noMic ? "Type the meaning (or use your keyboard's mic)" : 'Type the meaning, or tap Speak') : (noMic ? `Type it in ${L.name} (or use your keyboard's mic)` : `Type it in ${L.name}, or tap Speak`);
   const back = `${v ? `<div class="row">${sayBtn(v.t, it.lang)}<span class="big" lang="${it.lang}" style="font-size:28px">${esc(v.t)}</span></div><div class="tr">${esc(v.tr)}</div><div class="en">${esc(v.en)}</div><p class="small mute">Built on the phrase you learned:</p>` : ''}
     ${m !== 'recognize' || v ? `<div class="big" lang="${it.lang}" ${v ? 'style="font-size:26px"' : ''}>${esc(it.t)}</div>` : ''}<div class="row">${sayBtn(it.t, it.lang)}${regTag(it.reg)}</div><div class="tr">${esc(it.tr)}</div><div class="en">${esc(it.en)}</div>${it.note ? `<div class="note small">${esc(it.note)}</div>` : ''}${famHTML(it.id)}
-    ${ai.s ? '<div><button class="btn ghost" id="more">More examples from Claude</button></div><div class="ai" id="moreOut" hidden></div>' : ''}`;
+    ${ai.s ? '<div><button class="btn ghost" id="more">More examples</button></div><div class="ai" id="moreOut" hidden></div>' : ''}`;
   const html = `<div class="kicker">${st.first ? 'Quick check' : v ? 'Review · new sentence' : 'Review'}</div>${front}<p class="mute">${prompt}</p>
     <div id="ansWrap">${answerBox(ph)}</div>
     <div id="back" hidden>${back}</div>
@@ -495,7 +495,7 @@ function bindChallenge(lang, ch, onNext) {
         ${a.t ? `<p class="small mute" style="margin-bottom:0">Also common:</p><div class="row">${sayBtn(String(a.t), lang)}<span lang="${lang}" style="font-size:20px">${esc(a.t)}</span><span class="tr">${esc(a.tr || '')}</span></div>` : ''}
         <p class="small mute">Corrections by Claude. Ask family if something sounds off.</p>`;
     } catch (e) {
-      j.textContent = e && e.code === 'rate_limited' ? 'Claude is busy right now. Try again in a minute.' : 'Could not check right now.';
+      j.textContent = e && e.code === 'rate_limited' ? 'Busy right now. Try again in a minute.' : 'Could not check right now.';
     }
     j.hidden = false; cb.disabled = false; cb.textContent = 'Check again';
   };
@@ -651,11 +651,11 @@ function renderSpeak() {
   }
   if (!ai.s) { app.innerHTML = head + '<p class="banner">This level needs Claude, which only works when you open Rozana on claude.ai while signed in. Word order works anywhere.</p>'; bindHead(); return; }
   if (!sp.item || sp.item.m !== mode || sp.item.lang !== lang) {
-    app.innerHTML = head + '<p class="mute">Claude is setting one up…</p>'; bindHead();
+    app.innerHTML = head + '<p class="mute">Generating one…</p>'; bindHead();
     if (!sp.loading) {
       sp.loading = true;
       (mode === 'translate' ? makeTranslate(lang) : makeChallenge(lang)).then(v => { sp.item = {m: mode, lang, v}; }).catch(() => { sp.err = true; })
-        .finally(() => { sp.loading = false; if (route() === 'speak') { if (sp.err) { sp.err = false; app.innerHTML = head + '<p class="banner">Claude could not set one up just now. Try again in a moment.</p>'; bindHead(); } else renderSpeak(); } });
+        .finally(() => { sp.loading = false; if (route() === 'speak') { if (sp.err) { sp.err = false; app.innerHTML = head + '<p class="banner">Could not generate one just now. Try again in a moment.</p>'; bindHead(); } else renderSpeak(); } });
     }
     return;
   }
@@ -711,7 +711,7 @@ async function judgeDrill(p, d, ans) {
 Task: ${d.instr}. Starting sentence: "${d.given}". Model answer: "${d.a}" (${d.tr}). Their answer, typed in ${scriptName(p.lang)} or English letters, or dictated, with possible spelling slips: "${ans}".
 "correct" if it applies the rule correctly and sounds natural (other correct wordings count; ignore spelling and romanization differences), "close" if the rule is applied right but there's another small slip, "wrong" if the rule is applied wrongly or not at all. Feedback: one or two short, kind sentences that point back to the rule, naming the exact word that shows it. Return only JSON: {"verdict":"correct|close|wrong","feedback":"..."}`);
       if (r && r.verdict) return r;
-    } catch (e) { if (e && e.code === 'rate_limited') toast('Claude is busy, so this was checked more simply.'); }
+    } catch (e) { if (e && e.code === 'rate_limited') toast('Busy right now, so this was checked more simply.'); }
   }
   const v = localJudge(ans, d.tr || d.a);
   return {verdict: v === 'correct' ? 'close' : v, feedback: 'Compare with the answer below.'};
@@ -810,7 +810,7 @@ function renderRules() {
     const st = learned ? '<span class="st done">Learned</span>' : p.unit ? `<span class="st">Unit ${unitNo(p)}</span>` : '<span class="st">Core</span>';
     let practice = '';
     if (open) {
-      if (rp.loading) practice = '<p class="mute">Claude is making a new drill…</p>';
+      if (rp.loading) practice = '<p class="mute">Generating a new drill…</p>';
       else if (rp.d) practice = `<section class="stage" style="min-height:0">${drillHTML(p, rp.d, {label: 'Practice', nextLabel: 'Another drill'})}</section>`;
       else practice = `<div class="row"><button class="btn" id="rpGo">Practise this rule</button></div>`;
     }
@@ -831,7 +831,7 @@ function renderRules() {
     // Written drills first, then fresh ones from Claude.
     if (rp.k < p.drills.length || !ai.s) { rp.d = p.drills[rp.k % p.drills.length]; rp.k++; renderRules(); return; }
     rp.loading = true; rp.d = null; renderRules();
-    makeDrill(p).then(d => { rp.d = d; }).catch(() => { rp.d = p.drills[rp.k % p.drills.length]; toast('Claude could not make a drill, so here is a written one.'); })
+    makeDrill(p).then(d => { rp.d = d; }).catch(() => { rp.d = p.drills[rp.k % p.drills.length]; toast('Could not generate a drill, so here is a written one.'); })
       .finally(() => { rp.loading = false; rp.k++; if (route() === 'rules') renderRules(); });
   };
   const gb = document.getElementById('rpGo'); if (gb) gb.onclick = go;
@@ -901,7 +901,7 @@ function padBlock(item, {guide = false} = {}) {
     <button class="btn ghost" id="padClear">Clear</button>
     <button class="btn ghost" id="padGuide" aria-pressed="${guide}">${guide ? 'Hide guide' : 'Show guide'}</button>
     ${ai.s ? '<button class="btn ghost" id="padHow">How do I write this?</button>' : ''}
-    ${ai.s && ai.img ? '<button class="btn ghost" id="padAI">Check with Claude</button>' : ''}
+    ${ai.s && ai.img ? '<button class="btn ghost" id="padAI">Check</button>' : ''}
   </div>
   <div class="ai" id="padHowOut" hidden></div>
   <div class="ai" id="padOut" hidden></div>
@@ -1182,7 +1182,7 @@ function renderSession() {
       bindGrades(it.id, st.first);
     };
   } else if (st.type === 'recall' && st.mode === 'variation' && !st.v) {
-    html = `<div class="kicker">New sentence</div><p class="mute">Claude is making a new sentence with “${esc(it.t)}”…</p>`;
+    html = `<div class="kicker">New sentence</div><p class="mute">Generating a new sentence with “${esc(it.t)}”…</p>`;
     bind = () => {
       const step = st;
       makeVariation(it).then(v => { step.v = v; }).catch(() => { step.mode = 'recognize'; })
@@ -1222,7 +1222,7 @@ function renderSession() {
     const p = it;
     const graded = st.graded || st.k == null || !!S.cards[p.id];
     if (st.gen && !st.d) {
-      html = `<div class="kicker">Pattern drill · ${esc(p.title)}</div><p class="mute">Claude is making a fresh drill…</p>`;
+      html = `<div class="kicker">Pattern drill · ${esc(p.title)}</div><p class="mute">Generating a fresh drill…</p>`;
       bind = () => {
         const step = st;
         makeDrill(p).then(d => { step.d = d; }).catch(() => { step.gen = false; step.k = (S.cards[p.id].reps || 0) % p.drills.length; })
@@ -1242,7 +1242,7 @@ function renderSession() {
     bind = () => bindTiles(it, next);
   } else if (st.type === 'translate') {
     if (!st.x) {
-      html = `<div class="kicker">Translate</div><p class="mute">Claude is making a sentence from a phrase you know…</p>`;
+      html = `<div class="kicker">Translate</div><p class="mute">Generating a sentence from a phrase you know…</p>`;
       bind = () => {
         const step = st;
         makeTranslate(run.lang).then(x => { step.x = x; }).catch(() => { step.skip = true; })
@@ -1251,7 +1251,7 @@ function renderSession() {
     } else { html = translateHTML(st.x); bind = () => bindTranslate(st.x, next); }
   } else if (st.type === 'build') {
     if (!st.ch) {
-      html = `<div class="kicker">Make your own sentence</div><p class="mute">Claude is setting up a situation from what you've learned…</p>`;
+      html = `<div class="kicker">Make your own sentence</div><p class="mute">Generating a situation from what you've learned…</p>`;
       bind = () => {
         const step = st;
         makeChallenge(run.lang).then(ch => { step.ch = ch; }).catch(() => { step.skip = true; })
@@ -1644,9 +1644,9 @@ async function draftUnit(lang, quiet) {
     S.drafts[lang + '_' + idx] = unit;
     store.saveDraft(lang + '_' + idx);
     registerUnit(lang, unit, idx, true);
-    if (!quiet) toast(`Claude wrote your next ${LANG[lang].name} unit: ${unit.title}`);
+    if (!quiet) toast(`Your next ${LANG[lang].name} unit is ready: ${unit.title}`);
   } catch (e) {
-    if (!quiet) toast(e && e.code === 'rate_limited' ? 'Claude is busy. The next unit will be written later.' : 'Claude could not write the next unit just now.');
+    if (!quiet) toast(e && e.code === 'rate_limited' ? 'Busy right now. The next unit will be generated later.' : 'Could not generate the next unit just now.');
   } finally { drafting[lang] = false; if (route() === 'course') renderCourse(); }
 }
 // Keep the next unit written ahead of time, so a session never runs out.
@@ -1729,7 +1729,7 @@ function renderListen() {
     <div class="tabs" role="group" aria-label="Language">${['hi', 'gu'].map(l => `<button data-l="${l}" aria-pressed="${l === lang}">${LANG[l].name}</button>`).join('')}</div>
     <div class="panel">${listenMeter(lang)}<p class="small mute" style="margin-bottom:0">This counts time spent on ${LANG[lang].name} you could mostly follow. It grows as you listen, here or anywhere else.</p></div>
     ${rd ? `<div class="trick"><span class="kicker">Then and now</span><p>On ${new Date(rd[1].runs[0].at).toLocaleDateString()} you followed ${pctLabel(rd[1].runs[0].p)} of “${esc(rd[1].title)}”. How much do you follow now?</p><button class="btn" data-story="${esc(rd[0])}">Listen again</button></div>` : ''}
-    <h2>New story</h2>${li.busy ? '<p class="mute">Claude is writing a story at your level…</p>' : ai.s
+    <h2>New story</h2>${li.busy ? '<p class="mute">Generating a story at your level…</p>' : ai.s
       ? `<div class="row">${Object.entries(TOPICS).map(([k, v]) => `<button class="btn ghost" data-topic="${k}">${v}</button>`).join('')}</div><p class="small mute">Level ${lis(lang).lvl} of 8. It moves up or down with how much you follow.</p>`
       : '<div class="row"><button class="btn" id="unitSt">Listen to a unit dialogue</button></div><p class="small mute">New stories need Claude, which works when you open Rozana on claude.ai while signed in.</p>'}
     <h2>Listened somewhere else?</h2><p class="small mute">Family talk, a show, or match commentary in ${LANG[lang].name} counts too, as long as you were paying attention and not reading English subtitles.</p>
@@ -1743,7 +1743,7 @@ function renderListen() {
     let s = null, err = null;
     try { s = await makeStory(lang, b.dataset.topic); } catch (e) { err = e; }
     li.busy = false;
-    if (s) open(s, lang + '_' + s.at); else { toast(err && err.code === 'rate_limited' ? 'Claude is busy. Try again in a moment.' : 'Claude could not write a story just now. Try again.'); if (route() === 'listen') renderListen(); }
+    if (s) open(s, lang + '_' + s.at); else { toast(err && err.code === 'rate_limited' ? 'Busy right now. Try again in a moment.' : 'Could not generate a story just now. Try again.'); if (route() === 'listen') renderListen(); }
   });
   const us = document.getElementById('unitSt'); if (us) us.onclick = () => { const s = unitStory(lang); open(s, lang + '_' + s.at); };
   document.getElementById('logGo').onclick = () => {
@@ -1818,7 +1818,7 @@ function renderCourse() {
     const u = units[i], st = state(i);
     let body;
     if (u) body = unitDetail(u, lang);
-    else if (drafting[lang] && i === units.length) body = '<p class="mute">Claude is writing this unit now…</p>';
+    else if (drafting[lang] && i === units.length) body = '<p class="mute">Generating this unit…</p>';
     else body = `<p class="mute">Planned. Claude writes this unit from the plan when you get close, and family can check it.</p><p class="small"><b>Grammar pattern:</b> ${esc(s.pattern)} · <b>Theme:</b> ${esc(s.theme)}</p>${ai.s && i === units.length ? '<button class="btn ghost" id="draftNow">Write it now</button>' : ''}`;
     nodes.push({key: 'u' + i, level: s.level, num: i + 1, title: s.title, can: s.can, pattern: s.pattern, st, drafted: u && u.drafted, planned: !u, body});
   });
@@ -1865,7 +1865,7 @@ function renderWrite() {
     <div class="row" style="margin:12px 0">${sayBtn(it.kind === 'letter' ? it.ex : it.t, lang)}<span class="big ${lang}" lang="${lang}" style="font-size:40px">${esc(it.t)}</span><span class="tr">${esc(it.kind === 'letter' ? it.dev + ' · ' + it.sound : it.tr + ' · ' + it.en)}</span></div>
     ${it.focus ? `<p class="small mute">Focus: ${esc(it.focus)}</p>` : ''}
     ${padBlock(it, {guide: true})}
-    <p class="small mute">Trace with the guide, then hide it and write from memory.${ai.s && ai.img ? ' "Check with Claude" looks at your writing and points out what to fix.' : ''}</p>`;
+    <p class="small mute">Trace with the guide, then hide it and write from memory.${ai.s && ai.img ? ' "Check" looks at your writing and points out what to fix.' : ''}</p>`;
   bindPad(it, true);
   app.querySelectorAll('[data-l]').forEach(b => b.onclick = () => { wr = {lang: b.dataset.l, id: null}; renderWrite(); });
   document.getElementById('pick').onchange = e => { wr.id = e.target.value; renderWrite(); };
