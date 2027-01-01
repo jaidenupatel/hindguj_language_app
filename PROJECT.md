@@ -157,6 +157,8 @@ The Sentences page offers all three levels and marks the recommended one.
 5. **Language packs:** move everything language-specific (script, syllabus, patterns, words, voices, romanization rules) into one folder per language, so adding one needs no logic changes. Every pack needs a native-speaker check.
 6. **Be the best for South Asian languages:** research what people dislike in language apps and keep testing ideas with real users.
 
+**Research:** `reports/` holds the market and learning research and the video analysis, which ends with a list of ideas not built yet.
+
 **Reminders:** the learner asked to be reminded of these. After finishing a task, name the next open item in one line.
 
 **Later, with outside services** (the learner is okay with this):

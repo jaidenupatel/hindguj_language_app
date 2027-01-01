@@ -57,6 +57,14 @@ classroom estimates. That lots of understandable input and active recall help is
 **The honest tradeoff:** 5-10 minutes a day is enough to keep what is learned and progress slowly. At
 10 minutes a day, 600 hours takes about 10 years. Conversation sooner needs extra listening time.
 
+## Four TED talks and the research report
+Full analysis: `reports/Video analysis.md`. Wider evidence: `reports/What makes language learning stick.md`.
+- **Link new words to something personal:** a picture, person, place or story, not only a translation (Wyner).
+- **Interest and small wins bring people back** (Machová). Show "you understood this", and use topics and stories they already love.
+- **Borrow habit techniques, not guilt** (von Ahn): streak and reminders yes, passive-aggressive messages no.
+- **Group, then mix:** research favours mixing things that are easily confused. Whether shuffling new words helps is unclear,
+  so the random-order rule above is the learner's choice, to be revisited.
+
 ## Videos 2 and 3 (still to do)
 Cloud sessions can't read YouTube (bot check), so these need a pasted transcript. Nothing here summarises them yet.
 - Video 2: https://www.youtube.com/watch?v=YCkY_yo_wgU (title unknown)
