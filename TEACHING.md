@@ -71,3 +71,9 @@ Cloud sessions can't read YouTube (bot check), so these need a pasted transcript
 - Video 3: "Learn Gujarati: How to Say I Am, I Was, I Will Be and I Have" by Learn Gujarati with Nirav, one of a
   104-episode playlist. Needs the playlist's episode titles, as a guide to what to teach first in Gujarati.
   https://www.youtube.com/watch?v=6mZNCs52wc4&list=PLMk8yWfC7ILfCohOb_qepj-rTZwbhG_Gp
+
+## Placing new people
+- Place understanding, reading and speaking separately: many heritage speakers understand far more than they can read or say.
+- Don't require the script to show what someone understands, and always offer "Not sure" so guessing doesn't raise a level.
+- Offer small choices (interests, minutes, more of something), not a learning-styles quiz. Everyone still gets every skill.
+- Never move someone's progress without asking.

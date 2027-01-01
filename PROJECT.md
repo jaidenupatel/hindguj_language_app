@@ -20,7 +20,7 @@ Read this first in any new session working on Rozana.
 A claude.ai artifact app (no build step). Files:
 - `index.html`: shell and all CSS.
 - `content.js`: all course content (`window.BH`). Phrase rows are `[script, romanization, English, register, note]`.
-- `syllabus.js`: the whole course plan, beginner to advanced (39 Hindi units A2–C1, 30 Gujarati units A1–C1). Each entry: level, title, `can` (the goal), `pattern`, `theme`. The first entries match the hand-written units in `content.js`, in order. It also holds `BH.alphabet`, the alphabet in order (rows of `[letter, sound]`); Gujarati letters are made from these by adding 0x180.
+- `syllabus.js`: the whole course plan, beginner to advanced (45 Hindi units A1–C1, 30 Gujarati units A1–C1). Each entry: level, title, `can` (the goal), `pattern`, `theme`. The first entries match the hand-written units in `content.js`, in order. It also holds `BH.alphabet`, the alphabet in order (rows of `[letter, sound]`); Gujarati letters are made from these by adding 0x180.
 - `patterns.js`: grammar patterns (`window.BH.hi.patterns`, `window.BH.gu.patterns`). Each has a title, rule, trick, examples, an optional `compare` with the other language, and drills `[instruction, given, answer, romanization, English, [wrong answers], given romanization]`. A pattern with `unit` unlocks when that unit is reached; one without is a core pattern. List order is teaching order.
 - `app.js`: everything else, in plain script.
 
@@ -149,9 +149,17 @@ The Sentences page offers all three levels and marks the recommended one.
 - Listening built on real media.
 - Regional notes. Not yet known: which region the family's Gujarati is from.
 
-**Opening Rozana to more people** (learner's ideas, January 2027; not started, in suggested order):
-1. **Start screen:** choose one or more languages (not always both), take a level test for each, and start at that level. First case: a family member with much stronger Gujarati than the learner and weaker Hindi. The test must go beyond A1–A2, and sessions must stop assuming that Hindi is the stronger language (Gujarati script lessons use Devanagari, core words use Hindi twins) or that days alternate.
-2. **Personalization:** the app was tuned to one learner (patterns and tricks first). Let people choose how they learn (patterns, listening, conversation, script or no script), their goal, interests and minutes per day, and adjust from results.
+**Start screen and level test** (`start.js` for content, "start screen" and "level test" in `app.js`):
+- New people land on `#start`: languages (`profile.langs`), then `want`, `likes` and `mins`. Existing learners aren't interrupted; Settings links to it. `want: null` (existing learners) keeps the original session mix.
+- The level test (`#placement`) places understanding, reading and speaking separately. Understanding: 4 questions a level, A1–C1, 3 right passes and moves up, 2 wrong fails and moves down; audio plus English letters, so the script isn't needed. Reading: 6 words. Speaking: self-report, which sets how hard the sentence exercises are. The course starts at the level above the highest passed, and can be moved easier or harder. On a retake "Keep my place" is the default.
+- `profile`: `level` (-1 to 4), `reads`, `talk`, `startAt` (patterns of skipped units aren't taught). Up to 12 phrases from skipped units go into review as a check.
+- Six beginner Hindi units have ids `hi-a1`–`hi-a6` and sit before `hi-u1`. `BH.hi.early` is their count; draft keys (`hi_10`) don't include them. Profiles with `v` below 2 are moved along by 6 once (`migrate`).
+- People placed past the written units get units generated on demand, so `C[lang].units` can have holes.
+- **No native speaker has checked** the test questions, the six units or their four patterns.
+
+**Opening Rozana to more people** (learner's ideas, January 2027, in suggested order):
+1. **Start screen: done (January 2027).** See "Start screen and level test" above.
+2. **Personalization: partly done.** The start screen asks for languages, interests (they only order the story topics), what to do more of, and minutes per day. Still open: a goal, and adjusting from results. Also a Hindi script course for people who can't read Devanagari (today they get English letters, or Gujarati script if they read that, under each line). The app was tuned to one learner (patterns and tricks first). Let people choose how they learn (patterns, listening, conversation, script or no script), their goal, interests and minutes per day, and adjust from results.
 3. **Feedback button** on every page, sending the page, the item and a note.
 4. **Standalone website** with accounts and synced progress. The claude.ai artifact isn't enough: people outside the owner's organization can't save progress or use the Claude features through a public link (checked in Claude's help pages, January 2027). Needs hosting, login and a database, and a server that holds the Claude API key, with per-user limits. Also a privacy page.
 5. **Language packs:** move everything language-specific (script, syllabus, patterns, words, voices, romanization rules) into one folder per language, so adding one needs no logic changes. Every pack needs a native-speaker check.

@@ -30,12 +30,15 @@ function buildRegistry() {
   buildPatterns();
   buildAlphabet();
   buildAddons();
-  C.gu.words.forEach((w, i) => { ITEMS['gu-k' + i] = {id: 'gu-k' + i, lang: 'gu', t: w[0], tr: w[1], en: w[3], note: 'Hindi twin: ' + w[2], kind: 'word'}; });
+  C.gu.words.forEach((w, i) => { ITEMS['gu-k' + i] = {id: 'gu-k' + i, lang: 'gu', t: w[0], tr: w[1], en: w[3], get note() { return myLangs().includes('hi') && ((S.profile.level || {}).hi ?? 0) >= 0 ? 'Hindi twin: ' + w[2] : ''; }, kind: 'word'}; });
 }
 // Hand-written units are hi-u1, hi-u2…; units Claude drafts from the syllabus are hi-d11, hi-d12….
+// Beginner units added in front later are hi-a1, hi-a2… (C.hi.early of them), so older ids and saved progress still fit.
+const early = lang => C[lang].early || 0;
+const draftKey = (lang, idx) => lang + '_' + (idx - early(lang));
 function registerUnit(lang, u, ui, drafted) {
   if (drafted) { u = JSON.parse(JSON.stringify(u)); C[lang].units[ui] = u; }
-  u.id = lang + (drafted ? '-d' : '-u') + (ui + 1); u.lang = lang; u.index = ui;
+  u.id = ui < early(lang) ? lang + '-a' + (ui + 1) : lang + (drafted ? '-d' : '-u') + (ui + 1 - early(lang)); u.lang = lang; u.index = ui;
   u.lines = u.dialogue.map((l, i) => ({id: u.id + '-d' + i, lang, who: l[0], t: l[1], tr: l[2], en: l[3], kind: 'line', unit: u.id}));
   u.cards = u.phrases.map((p, i) => ({id: u.id + '-c' + i, lang, t: p[0], tr: p[1], en: p[2], reg: p[3], note: p[4] || '', kind: 'phrase', unit: u.id}));
   for (const x of [...u.lines, ...u.cards]) ITEMS[x.id] = x;
@@ -43,13 +46,34 @@ function registerUnit(lang, u, ui, drafted) {
   if (drafted && u.pattern) addPattern(lang, {...u.pattern, id: u.id + '-p', unit: u.id, drafted: true});
 }
 function registerDrafts() {
-  for (const lang of ['hi', 'gu']) for (let i = C[lang].units.length; S.drafts[lang + '_' + i]; i++) registerUnit(lang, S.drafts[lang + '_' + i], i, true);
+  // Someone placed partway through the course has drafts with gaps before them, so this list can have holes.
+  for (const key of Object.keys(S.drafts)) {
+    const [lang, k] = key.split('_'), i = +k + (C[lang] ? early(lang) : 0);
+    if (C[lang] && i < C[lang].syllabus.length && !C[lang].units[i]) registerUnit(lang, S.drafts[key], i, true);
+  }
 }
 
 // ---------- state + storage ----------
 const S = {profile: null, cards: {}, reviews: {}, drafts: {}, stories: {}, mode: 'local', uid: null};
-const defProfile = () => ({v: 1, placed: {hi: false, gu: false}, known: [], pos: {hi: {u: 0, c: 0}, gu: {u: 0, c: 0}}, script: 0, writeNext: 0, lastLang: null, days: [], rate: 0.9, engine: 'claude', sessions: {hi: 0, gu: 0}, abc: {hi: 0, gu: 0}, lis: {hi: {lvl: 3, min: 0}, gu: {lvl: 1, min: 0}, log: []}});
+const defProfile = () => ({v: 2, setup: false, langs: ['hi', 'gu'], likes: [], want: null, mins: 10, startAt: {hi: 0, gu: 0}, placed: {hi: false, gu: false}, known: [], pos: {hi: {u: 0, c: 0}, gu: {u: 0, c: 0}}, script: 0, writeNext: 0, lastLang: null, days: [], rate: 0.9, engine: 'claude', sessions: {hi: 0, gu: 0}, abc: {hi: 0, gu: 0}, lis: {hi: {lvl: 3, min: 0}, gu: {lvl: 1, min: 0}, log: []}});
 const LKEY = 'rozana:v1';
+// Version 2 put beginner units in front of the Hindi course, so saved Hindi positions move along by that many.
+function migrate() {
+  const p = S.profile;
+  if (p.v >= 2) return;
+  if (p.placed.hi || p.pos.hi.u > 0) { p.pos = {...p.pos, hi: {...p.pos.hi, u: p.pos.hi.u + early('hi')}}; p.startAt = {...p.startAt, hi: early('hi')}; }
+  if (p.placed.hi || p.placed.gu || p.days.length) p.setup = true;
+  p.v = 2;
+}
+const myLangs = () => S.profile.langs && S.profile.langs.length ? S.profile.langs : ['hi', 'gu'];
+// The language for the next day: the other one, or the same one for people learning only one.
+const nextLang = l => myLangs().length > 1 ? other(l) : myLangs()[0];
+const wants = k => !S.profile.want || S.profile.want.includes(k);
+const canRead = l => !(S.profile.reads && S.profile.reads[l] === false);
+// Help under a line for people who can't read its script yet: the other script if they read that one, and English letters.
+const readHelp = (t, tr, lang) => canRead(lang) ? '' : `${lang === 'hi' && S.profile.reads.gu ? `<div class="gu mute" lang="gu" style="font-size:22px">${esc(toGu(t))}</div>` : ''}${tr ? `<div class="tr">${esc(tr)}</div>` : ''}`;
+const langTabs = (lang, name = l => LANG[l].name) => myLangs().length < 2 ? '' : `<div class="tabs" role="group" aria-label="Language">${myLangs().map(l => `<button data-l="${l}" aria-pressed="${l === lang}">${name(l)}</button>`).join('')}</div>`;
+
 const store = {
   db: null, col: null, pending: new Map(), busy: false,
   async init() {
@@ -64,7 +88,7 @@ const store = {
         for (const d of snap.docs) {
           if (!d.exists) continue;
           const v = d.data();
-          if (d.id === 'profile') S.profile = {...defProfile(), ...JSON.parse(JSON.stringify(v))};
+          if (d.id === 'profile') S.profile = {...defProfile(), v: 1, ...JSON.parse(JSON.stringify(v))};
           else if (d.id.startsWith('c_')) S.cards[d.id.slice(2)] = {...v};
           else if (d.id.startsWith('s_')) { try { S.stories[d.id.slice(2)] = JSON.parse(v.json); } catch {} }
           else if (d.id.startsWith('u_')) { try { S.drafts[d.id.slice(2)] = JSON.parse(v.json); } catch {} }
@@ -79,11 +103,12 @@ const store = {
     if (S.mode !== 'sync') {
       try {
         const raw = JSON.parse(localStorage.getItem(LKEY) || 'null');
-        if (raw) { S.profile = {...defProfile(), ...raw.profile}; S.cards = raw.cards || {}; S.drafts = raw.drafts || {}; S.stories = raw.stories || {}; }
+        if (raw) { S.profile = {...defProfile(), v: 1, ...raw.profile}; S.cards = raw.cards || {}; S.drafts = raw.drafts || {}; S.stories = raw.stories || {}; }
       } catch {}
       if (!this.db) this.loadLocalReviews();
     }
     if (!S.profile) S.profile = defProfile();
+    migrate();
   },
   saveLocal() {
     if (S.mode === 'sync') return;
@@ -386,9 +411,9 @@ function renderRecall(st, it, L) {
   const meaning = m !== 'produce';
   const noMic = !dict.d;
   let front = '', prompt = '';
-  if (m === 'recognize') { front = `<div class="big" lang="${it.lang}">${esc(it.t)}</div>`; prompt = 'What does this mean? Say or type it in English.'; }
+  if (m === 'recognize') { front = `<div class="big" lang="${it.lang}">${esc(it.t)}</div>${readHelp(it.t, it.tr, it.lang)}`; prompt = 'What does this mean? Say or type it in English.'; }
   else if (m === 'listen') { front = `<div>${sayBtn(it.t, it.lang, 'Play')}</div>`; prompt = 'Listen. What does it mean? Say or type it in English.'; }
-  else if (m === 'variation') { front = `<div class="row">${sayBtn(v.t, it.lang)}</div><div class="big" lang="${it.lang}">${esc(v.t)}</div>`; prompt = `A new sentence using “${esc(it.t)}”. What does it mean?`; }
+  else if (m === 'variation') { front = `<div class="row">${sayBtn(v.t, it.lang)}</div><div class="big" lang="${it.lang}">${esc(v.t)}</div>${readHelp(v.t, v.tr, it.lang)}`; prompt = `A new sentence using “${esc(it.t)}”. What does it mean?`; }
   else { front = `<div class="en" style="font-size:26px">${esc(it.en)}</div><div>${regTag(it.reg)}</div>`; prompt = `Say it in ${L.name}. Speak, or type in ${scriptName(it.lang)} or English letters.`; }
   const ph = meaning ? (noMic ? "Type the meaning (or use your keyboard's mic)" : 'Type the meaning, or tap Speak') : (noMic ? `Type it in ${L.name} (or use your keyboard's mic)` : `Type it in ${L.name}, or tap Speak`);
   const back = `${v ? `<div class="row">${sayBtn(v.t, it.lang)}<span class="big" lang="${it.lang}" style="font-size:28px">${esc(v.t)}</span></div><div class="tr">${esc(v.tr)}</div><div class="en">${esc(v.en)}</div><p class="small mute">Built on the phrase you learned:</p>` : ''}
@@ -506,7 +531,8 @@ function bindChallenge(lang, ch, onNext) {
 const splitWords = t => String(t).replace(/[।.!?,…]/g, ' ').split(/\s+/).filter(Boolean);
 function sentenceLevel(lang) {
   const n = learnedPhrases(lang).length;
-  return n < 6 ? 0 : n < 30 ? 1 : n < 70 ? 2 : 3;
+  // People who already speak some start higher up the ladder.
+  return n < 6 ? 0 : Math.max((S.profile.talk || {})[lang] || 0, n < 30 ? 1 : n < 70 ? 2 : 3);
 }
 function tileCandidates(lang) {
   let c = learnedPhrases(lang).filter(p => splitWords(p.t).length >= 3);
@@ -636,7 +662,7 @@ function renderSpeak() {
   const rec = SP_MODES[Math.min(lvl, 3) - 1][0];
   const mode = sp.mode || rec;
   const head = `<h1>Sentences</h1><p>Build up step by step: first put words in order, then translate small changes to phrases you know, then make your own sentences.</p>
-    <div class="tabs" role="group" aria-label="Language">${['hi', 'gu'].map(l => `<button data-l="${l}" aria-pressed="${l === lang}">${LANG[l].name}</button>`).join('')}</div>
+    ${langTabs(lang)}
     <div class="tabs" role="group" aria-label="Level">${SP_MODES.map(([m, l]) => `<button data-m="${m}" aria-pressed="${m === mode}">${l}${m === rec ? ' · for you now' : ''}</button>`).join('')}</div>`;
   const bindHead = () => {
     app.querySelectorAll('[data-l]').forEach(b => b.onclick = () => { sp.lang = b.dataset.l; sp.item = null; sp.mode = null; renderSpeak(); });
@@ -682,10 +708,12 @@ const learnedPatterns = lang => PATTERNS[lang].filter(p => S.cards[p.id]);
 const unitNo = p => p.unit && UNITS[p.unit] ? UNITS[p.unit].index + 1 : 0;
 // The next pattern to teach: the first in course order that isn't learned yet and whose unit has been reached.
 function nextPattern(lang, reachedIndex) {
-  return PATTERNS[lang].find(p => !S.cards[p.id] && (!p.unit || UNITS[p.unit].index <= reachedIndex || S.profile.known.includes(p.unit)));
+  // Patterns of units skipped at placement aren't taught, nor the core ones for people at B1 and up; they stay on the Rules page.
+  const from = (S.profile.startAt || {})[lang] || 0;
+  return PATTERNS[lang].find(p => !S.cards[p.id] && (!p.unit ? ((S.profile.level || {})[lang] ?? 0) < 2 : (UNITS[p.unit].index >= from && UNITS[p.unit].index <= reachedIndex) || S.profile.known.includes(p.unit)));
 }
 function patternCard(p, {full = true} = {}) {
-  const cmp = p.compare ? `<div class="cmp" data-l="${p.compare.lang}"><b>In ${LANG[p.compare.lang].name}:</b> ${esc(p.compare.text)}</div>` : '';
+  const cmp = p.compare && myLangs().length > 1 ? `<div class="cmp" data-l="${p.compare.lang}"><b>In ${LANG[p.compare.lang].name}:</b> ${esc(p.compare.text)}</div>` : '';
   return `<div class="rule"><span class="kicker">The rule</span><p>${esc(p.rule)}</p></div>
     <div class="trick"><span class="kicker">Trick</span><p>${esc(p.trick)}</p></div>
     ${full ? `<div class="lines">${p.examples.map(e => `<div class="line">${sayBtn(e[0], p.lang)}<div class="t" lang="${p.lang}">${esc(e[0])}</div><div class="tr">${esc(e[1])}</div><div class="en">${esc(e[2])}</div></div>`).join('')}</div>${cmp}` : ''}`;
@@ -721,7 +749,7 @@ function drillHTML(p, d, {label = 'Pattern drill', graded = false, nextLabel = '
   return `<div class="kicker">${esc(label)} · ${esc(p.title)}</div>
     <p class="en" style="font-size:22px;margin-bottom:4px">${esc(d.instr)}</p>
     <div class="row">${sayBtn(d.given, p.lang)}<span class="big" lang="${p.lang}" style="font-size:30px">${esc(d.given)}</span></div>
-    ${d.gtr ? `<div class="tr">${esc(d.gtr)}</div>` : ''}
+    ${canRead(p.lang) ? (d.gtr && p.lang === 'gu' ? `<div class="tr">${esc(d.gtr)}</div>` : '') : readHelp(d.given, d.gtr, p.lang)}
     <div id="ansWrap">${answerBox(dict.d ? `Speak or type in ${LANG[p.lang].name}` : `Type in ${LANG[p.lang].name}`)}</div>
     <p class="small mute">${scriptName(p.lang)} or English letters are both fine. Stuck? <button class="linkish" id="dRule">Show the rule</button></p>
     <div id="dRuleOut" hidden>${patternCard(p, {full: false})}</div>
@@ -804,7 +832,7 @@ function renderRules() {
   SAY.length = 0;
   const ps = PATTERNS[lang];
   const n = learnedPatterns(lang).length;
-  const tabs = `<div class="tabs" role="group" aria-label="Language">${['hi', 'gu'].map(l => `<button data-l="${l}" aria-pressed="${l === lang}">${LANG[l].name}</button>`).join('')}</div>`;
+  const tabs = `${langTabs(lang)}`;
   const pat = p => {
     const learned = !!S.cards[p.id], open = rp.open === p.id;
     const st = learned ? '<span class="st done">Learned</span>' : p.unit ? `<span class="st">Unit ${unitNo(p)}</span>` : '<span class="st">Core</span>';
@@ -950,6 +978,8 @@ function streakStep(s, day) {
   if (n % 7 === 0) rest = Math.min(2, rest + 1);
   return {n, rest, last: day, best: Math.max(s.best, n)};
 }
+// What a Gujarati letter is compared with: its Devanagari twin, or its sound for people who don't read Devanagari.
+const twin = x => canRead('hi') ? x.dev : x.sound;
 // The first time, the streak is worked out from the practice days already saved.
 function getStreak() {
   const p = S.profile;
@@ -973,10 +1003,10 @@ function streakPanel() {
 }
 function todayLang() {
   const t = dayKey();
-  const done = S.profile.days.filter(x => x.d === t);
+  const done = S.profile.days.filter(x => x.d === t && myLangs().includes(x.l));
   if (done.length) return {lang: done[done.length - 1].l, done: true};
-  const last = S.profile.lastLang;
-  return {lang: last ? other(last) : 'hi', done: false};
+  const last = S.profile.lastLang, mine = myLangs();
+  return {lang: mine.length < 2 ? mine[0] : last ? other(last) : mine[0], done: false};
 }
 let override = null;
 function dueIds(lang, cutoff, limit) {
@@ -1001,8 +1031,8 @@ function reviewStep(id) {
 function nextUnitChunk(lang, steps, n) {
   const units = C[lang].units;
   const p = {...S.profile.pos[lang]};
-  while (p.u < units.length && p.c === 0 && S.profile.known.includes(units[p.u].id)) p.u++;
-  if (p.u >= units.length) return null;
+  while (units[p.u] && p.c === 0 && S.profile.known.includes(units[p.u].id)) p.u++;
+  if (!units[p.u]) return null;
   const u = units[p.u];
   if (p.c === 0) { steps.push({type: 'dialogue', unit: u.id}); if (u.notes && u.notes.length) steps.push({type: 'notes', unit: u.id}); }
   const chunk = u.cards.slice(p.c, p.c + n);
@@ -1026,14 +1056,18 @@ function mixChecks(steps) {
 }
 function buildSession(lang) {
   const now = Date.now(), steps = [], adv = {};
-  const rev = dueIds(lang, now + DAY, 15);
-  const od = dueIds(other(lang), now, 4);
+  const mins = S.profile.mins || 10;
+  const rev = dueIds(lang, now + DAY, {5: 10, 15: 20}[mins] || 15);
+  const od = myLangs().length > 1 ? dueIds(other(lang), now, 4) : [];
+  const size = n => Math.max(2, n + ({5: -1, 15: 2}[mins] || 0));
   for (const id of shuffle([...rev, ...od])) steps.push(reviewStep(id));
   const inSession = new Set(steps.map(s => s.id));
   const ar = S.profile.abc[lang] || 0;
   const scriptReady = lang === 'hi' || S.profile.script >= C.gu.script.length;
   const nextAddon = scriptReady ? ADDONS[lang].find(a => !S.cards[a.id]) : null;
-  const abcLeft = scriptReady && ar < ABC[lang].length;
+  // People who tested as good readers aren't drilled on the alphabet unless they start it themselves.
+  const fluentReader = ar === 0 && (S.profile.reads || {})[lang] === true && (S.profile.level || {})[lang] >= 2;
+  const abcLeft = scriptReady && ar < ABC[lang].length && !fluentReader;
   const doAddon = nextAddon && (!abcLeft || (S.profile.sessions[lang] || 0) % 2 === 1);
   if (doAddon) steps.push({type: 'addon', id: nextAddon.id}, {type: 'addonQ', id: nextAddon.id, q: addonQ(nextAddon), first: true});
   if (abcLeft && !doAddon) {
@@ -1043,9 +1077,9 @@ function buildSession(lang) {
   }
   if (lang === 'hi') {
     const busy = rev.length >= 10;
-    adv.pos = nextUnitChunk('hi', steps, busy ? 3 : 4);
+    adv.pos = nextUnitChunk('hi', steps, size(busy ? 3 : 4));
     let k = S.profile.writeNext, added = 0;
-    while (k < C.hi.writing.length && added < (busy ? 1 : 2)) { const id = 'hi-w' + k; if (!S.cards[id]) { steps.push({type: 'write', id, grade: true, fresh: true}); added++; } k++; }
+    while (k < C.hi.writing.length && added < (busy || mins === 5 || !wants('write') ? 1 : 2)) { const id = 'hi-w' + k; if (!S.cards[id]) { steps.push({type: 'write', id, grade: true, fresh: true}); added++; } k++; }
     adv.writeNext = k;
   } else {
     const L = S.profile.script;
@@ -1057,14 +1091,15 @@ function buildSession(lang) {
       adv.script = L + 1;
     }
     // A few core words each time, and correspondingly fewer phrases, so the total stays small.
-    const nw = shuffle(C.gu.words.map((w, i) => 'gu-k' + i).filter(id => !S.cards[id]).slice(0, rev.length >= 10 ? 2 : 3));
+    // People who already follow simple Gujarati (A2 and up) skip them.
+    const nw = ((S.profile.level || {}).gu ?? -1) >= 1 ? [] : shuffle(C.gu.words.map((w, i) => 'gu-k' + i).filter(id => !S.cards[id]).slice(0, rev.length >= 10 ? 2 : 3));
     nw.forEach(id => steps.push({type: 'learn', id}));
     nw.forEach(id => steps.push({type: 'recall', id, mode: 'recognize', first: true}));
-    adv.pos = nextUnitChunk('gu', steps, nw.length ? 2 : L < C.gu.script.length ? 3 : 4);
+    adv.pos = nextUnitChunk('gu', steps, size(nw.length ? 2 : L < C.gu.script.length ? 3 : 4));
   }
   mixChecks(steps);
   const reached = Math.max(-1, ...steps.filter(s => s.unit || (s.id && ITEMS[s.id] && ITEMS[s.id].unit)).map(s => UNITS[s.unit || ITEMS[s.id].unit].index), S.profile.pos[lang].u - 1);
-  const np = nextPattern(lang, reached);
+  const np = wants('patterns') || (S.profile.sessions[lang] || 0) % 2 === 0 ? nextPattern(lang, reached) : null;
   if (np) {
     const ps = [{type: 'pattern', id: np.id}, {type: 'drill', id: np.id, k: 0}, {type: 'drill', id: np.id, k: 1, graded: true, first: true}];
     let at = steps.findIndex(s => s.type === 'notes' && s.unit === np.unit);
@@ -1072,7 +1107,7 @@ function buildSession(lang) {
     if (at < 0) at = steps.length - 1;  // core patterns come after today's new material
     steps.splice(at + 1, 0, ...ps);
   }
-  const wq = whichRuleStep(lang);
+  const wq = wants('patterns') ? whichRuleStep(lang) : null;
   if (wq) steps.push(wq);
   const lvl = sentenceLevel(lang);
   if (lvl >= 1) {
@@ -1080,21 +1115,30 @@ function buildSession(lang) {
     if (lvl === 1) tc.slice(0, 2).forEach(p => steps.push({type: 'tiles', id: p.id}));
     if (lvl === 2) { if (tc[0]) steps.push({type: 'tiles', id: tc[0].id}); if (ai.s) steps.push({type: 'translate'}); }
     if (lvl === 3 && ai.s) { steps.push({type: 'translate'}); steps.push({type: 'build'}); }
+    if (S.profile.want && wants('speak')) { if (lvl > 1 && ai.s) steps.push({type: 'translate'}); else if (tc[2]) steps.push({type: 'tiles', id: tc[2].id}); }
   }
   const known = Object.keys(S.cards).filter(id => ITEMS[id] && ITEMS[id].lang === lang && ITEMS[id].kind === 'phrase' && !inSession.has(id));
   const today = steps.filter(s => s.type === 'learn').map(s => s.id);
-  const last = [...shuffle(today), ...shuffle(known)].slice(0, Math.max(2, Math.min(3, today.length))).map(id => ({type: 'listen', id}));
+  const last = [...shuffle(today), ...shuffle(known)].slice(0, Math.max(2, Math.min(3, today.length)) + (S.profile.want && wants('listen') ? 2 : 0)).map(id => ({type: 'listen', id}));
   // Today's new letters come back once more, asked the other way round and mixed in with the listening.
   const newLetters = steps.filter(s => s.type === 'quiz').map(s => s.id);
   steps.push(...shuffle([...last, ...shuffle(newLetters).slice(0, 3).map(id => ({type: 'quiz', id, back: true}))]));
   steps.push({type: 'done'});
-  return {lang, steps, i: 0, adv, stats: {rev: rev.length + od.length, nw: 0, start: Date.now()}, again: []};
+  return {v: 2, lang, steps, i: 0, adv, stats: {rev: rev.length + od.length, nw: 0, start: Date.now()}, again: []};
 }
 function startSession(lang) {
   if (!S.profile.placed[lang]) { startPlacement(lang); return; }
-  run = buildSession(lang);
-  location.hash = 'session';
-  render();
+  const go = () => { run = buildSession(lang); location.hash = 'session'; render(); };
+  const u = S.profile.pos[lang].u;
+  if (C[lang].units[u] || u >= C[lang].syllabus.length || !ai.s) return go();
+  // This unit isn't written yet (someone was placed here, or the last draft failed): write it first.
+  app.innerHTML = `<div class="kicker">${LANG[lang].name}</div><h1>Generating your next unit…</h1><p class="en">${esc(C[lang].syllabus[u].title)}</p><p class="mute">This can take a minute the first time. After this, units are prepared ahead.</p>`;
+  const here = route();
+  draftUnit(lang, true).then(() => {
+    if (route() !== here || run) return;
+    if (!C[lang].units[u]) toast('Could not generate the unit just now, so today is practice and review.');
+    go();
+  });
 }
 function finishSession() {
   const p = S.profile, a = run.adv;
@@ -1173,8 +1217,8 @@ function renderSession() {
       <div class="row" style="margin-top:auto"><button class="btn big" id="nx">Got it</button></div>`;
     bind = () => { document.getElementById('nx').onclick = next; autoplay(it); };
   } else if (st.type === 'recall' && st.mode === 'letter') {
-    html = `<div class="kicker">Review</div><div class="huge gu" lang="gu">${esc(it.t)}</div><p class="mute">Which Devanagari letter is this, and how does it sound?</p>
-      <div id="back" hidden><div class="big">${esc(it.dev)} <span class="tr">${esc(it.sound)}</span></div><div class="row">${sayBtn(it.ex, 'gu')}<span class="gu" lang="gu" style="font-size:28px">${esc(it.ex)}</span><span class="tr">${esc(it.extr)}, ${esc(it.exen)}</span></div></div>
+    html = `<div class="kicker">Review</div><div class="huge gu" lang="gu">${esc(it.t)}</div><p class="mute">${canRead('hi') ? 'Which Devanagari letter is this, and how does it sound?' : 'How does this letter sound?'}</p>
+      <div id="back" hidden><div class="big">${canRead('hi') ? esc(it.dev) : ''} <span class="tr">${esc(it.sound)}</span></div><div class="row">${sayBtn(it.ex, 'gu')}<span class="gu" lang="gu" style="font-size:28px">${esc(it.ex)}</span><span class="tr">${esc(it.extr)}, ${esc(it.exen)}</span></div></div>
       <div class="row" id="showRow" style="margin-top:auto"><button class="btn big" id="show">Show answer</button></div>
       <div id="gr" hidden>${gradeRow(it.id)}</div>`;
     bind = () => {
@@ -1283,8 +1327,8 @@ function renderSession() {
     };
   } else if (st.type === 'letters') {
     const lesson = C.gu.script[st.lesson];
-    html = `<div class="kicker">Gujarati script · lesson ${st.lesson + 1} of ${C.gu.script.length}</div><h1>${esc(lesson.title)}</h1><p>${esc(lesson.note)}</p>
-      <div class="letters">${(st.order = st.order || shuffle(lesson.items)).map(x => `<button class="letter" data-ex="${esc(x.id)}"><span class="g gu" lang="gu">${esc(x.t)}</span><span class="d">= ${esc(x.dev)} <span class="mute">${esc(x.sound)}</span></span><span class="gu" lang="gu">${esc(x.ex)}</span><span class="small mute">${esc(x.extr)}, ${esc(x.exen)}</span></button>`).join('')}</div>
+    html = `<div class="kicker">Gujarati script · lesson ${st.lesson + 1} of ${C.gu.script.length}</div><h1>${esc(lesson.title)}</h1><p>${canRead('hi') ? esc(lesson.note) : 'Learn each letter from its sound and its example word.'}</p>
+      <div class="letters">${(st.order = st.order || shuffle(lesson.items)).map(x => `<button class="letter" data-ex="${esc(x.id)}"><span class="g gu" lang="gu">${esc(x.t)}</span><span class="d">= ${canRead('hi') ? `${esc(x.dev)} <span class="mute">${esc(x.sound)}</span>` : esc(x.sound)}</span><span class="gu" lang="gu">${esc(x.ex)}</span><span class="small mute">${esc(x.extr)}, ${esc(x.exen)}</span></button>`).join('')}</div>
       <p class="small mute">Tap a letter to hear its example word.</p>
       <div class="row"><button class="btn big" id="nx">I've looked at them all</button></div>`;
     bind = () => {
@@ -1295,8 +1339,8 @@ function renderSession() {
     const lesson = C.gu.script[it.lesson];
     const pool = shuffle(lesson.items.filter(x => x.id !== it.id)).slice(0, 3);
     const opts = shuffle([it, ...pool]);
-    html = `<div class="kicker">${st.back ? 'Letter check · again' : 'Letter check'}</div><div class="huge${st.back ? '' : ' gu'}" lang="${st.back ? 'hi' : 'gu'}">${esc(st.back ? it.dev : it.t)}</div><p class="mute">${st.back ? 'Which Gujarati letter is this?' : 'Which Devanagari letter is this?'}</p>
-      <div class="opts">${opts.map(o => `<button data-o="${esc(o.id)}" style="font-size:28px" lang="${st.back ? 'gu' : 'hi'}">${esc(st.back ? o.t : o.dev)}</button>`).join('')}</div>
+    html = `<div class="kicker">${st.back ? 'Letter check · again' : 'Letter check'}</div><div class="huge${st.back ? '' : ' gu'}" lang="${st.back ? 'hi' : 'gu'}">${esc(st.back ? twin(it) : it.t)}</div><p class="mute">${st.back ? 'Which Gujarati letter is this?' : canRead('hi') ? 'Which Devanagari letter is this?' : 'How does this letter sound?'}</p>
+      <div class="opts">${opts.map(o => `<button data-o="${esc(o.id)}" style="font-size:28px" lang="${st.back ? 'gu' : 'hi'}">${esc(st.back ? o.t : twin(o))}</button>`).join('')}</div>
       <div id="fb"></div><div class="row"><button class="btn big" id="nx" hidden>Next</button></div>`;
     bind = () => {
       app.querySelectorAll('[data-o]').forEach(b => b.onclick = () => {
@@ -1328,12 +1372,12 @@ function renderSession() {
   } else if (st.type === 'done') {
     if (!run.finished) { finishSession(); run.finished = true; }
     const mins = Math.max(1, Math.round((Date.now() - run.stats.start) / 60e3));
-    const nextL = LANG[other(run.lang)];
+    const nextL = LANG[nextLang(run.lang)];
     const courseDone = run.steps.length <= 2 && !run.stats.rev;
     html = `<div class="kicker">Done for today</div><h1>शाबाश! ${run.lang === 'gu' ? '<span class="gu">સરસ!</span>' : ''}</h1>
       <p class="en">${run.stats.rev} reviewed · ${run.stats.nw} new · about ${mins} min</p>
       ${courseDone ? `<p>You've finished every ${L.name} unit in this version. More units are coming in the next phase.</p>` : ''}
-      ${run.streak ? `<div class="trick"><p><b>${nDays(run.streak.n)} in your streak.</b> ${MILESTONES.includes(run.streak.n) ? `That's a milestone: ${nDays(run.streak.n)} of Hindi and Gujarati.` : run.streak.back ? 'Good to have you back. Nothing you learned was lost.' : (m => m ? `Next milestone: ${nDays(m)}.` : '')(MILESTONES.find(x => x > run.streak.n))}${run.streak.n % 7 === 0 ? ` Rest days ready: ${run.streak.rest}.` : ''}</p></div>` : ''}
+      ${run.streak ? `<div class="trick"><p><b>${nDays(run.streak.n)} in your streak.</b> ${MILESTONES.includes(run.streak.n) ? `That's a milestone: ${nDays(run.streak.n)} of ${myLangs().map(l => LANG[l].name).join(' and ')}.` : run.streak.back ? 'Good to have you back. Nothing you learned was lost.' : (m => m ? `Next milestone: ${nDays(m)}.` : '')(MILESTONES.find(x => x > run.streak.n))}${run.streak.n % 7 === 0 ? ` Rest days ready: ${run.streak.rest}.` : ''}</p></div>` : ''}
       <p>Tomorrow is ${nextL.name}: <span lang="${nextL.code}" class="${nextL.code}">${esc(nextL.word)}</span>.</p>
       <div class="panel">${listenMeter(run.lang)}<p class="small">Got five more minutes? Listening is what turns these phrases into conversation.</p><a class="btn big" href="#listen">Listen to a ${L.name} story</a></div>
       <div class="row"><a class="btn ghost" href="#">Back to today</a></div>`;
@@ -1345,56 +1389,140 @@ function renderSession() {
 }
 function autoplay(it) { speech.say(it.t, it.lang).catch(() => {}); }
 
-// ---------- placement ----------
-let pl = null;
-function startPlacement(lang) { pl = {lang, i: -1, right: []}; location.hash = 'placement'; render(); }
-function renderPlacement() {
-  if (!pl) { location.hash = ''; return; }
-  const L = LANG[pl.lang], items = C[pl.lang].placement;
-  document.body.dataset.lang = pl.lang;
+// ---------- start screen: languages, tastes, minutes ----------
+const WANTS = [['patterns', 'Grammar patterns and tricks', 'The rule behind things, then drills'], ['speak', 'Making my own sentences', 'Word order, then translating, then free'], ['listen', 'Listening', 'Extra listening each day, plus stories'], ['write', 'Reading and writing the script', 'More handwriting practice']];
+const MINS = [[5, '5 minutes', 'A light day'], [10, '10 minutes', 'Steady'], [15, '15 minutes', 'Faster']];
+let su = null;
+const isNew = () => { const p = S.profile; return !p.setup && !p.placed.hi && !p.placed.gu && !p.days.length && !Object.keys(S.cards).length; };
+function renderStart() {
+  const p = S.profile;
+  if (!su) su = {step: 0, langs: isNew() ? [] : myLangs().slice(), likes: (p.likes || []).slice(), want: p.want ? p.want.slice() : isNew() ? [] : ['patterns', 'speak', 'write'], mins: p.mins || 10};
+  document.body.dataset.lang = su.langs.length === 1 ? su.langs[0] : 'hi';
   SAY.length = 0;
-  if (pl.i < 0) {
-    app.innerHTML = `<div class="kicker">${L.name} · first time</div><h1>Quick check so we skip what you know</h1>
-      <p>${items.length} questions, about 3 minutes. Pick "Not sure" rather than guessing: wrong guesses would skip lessons you need.</p>
-      <div class="row"><button class="btn big" id="go">Start the check</button><button class="btn ghost" id="skip">Skip, start from the beginning</button></div>`;
-    document.getElementById('go').onclick = () => { pl.i = 0; renderPlacement(); };
-    document.getElementById('skip').onclick = () => finishPlacement(true);
+  const pick = (on, attr, title, sub) => `<button ${attr} aria-pressed="${on}"><b>${title}</b>${sub ? `<br><span class="small mute">${sub}</span>` : ''}</button>`;
+  const head = n => `<div class="prog still"><span class="small mute">Step ${n} of 2</span><div class="bar"><i style="width:${n * 50}%"></i></div></div>`;
+  if (su.step === 0) {
+    app.innerHTML = `${head(1)}<h1>${isNew() ? 'Welcome to Rozana' : 'Your languages'}</h1><p class="en">Which do you want to learn? You can pick both.</p>
+      <div class="opts pick">${['hi', 'gu'].map(l => pick(su.langs.includes(l), `data-lg="${l}"`, `${LANG[l].name} <span class="${l}" lang="${l}">${esc(LANG[l].word)}</span>`, '')).join('')}</div>
+      <p class="small mute">With both, you do one language a day and take turns. You can change this later in Settings.</p>
+      <div class="row"><button class="btn big" id="suNext" ${su.langs.length ? '' : 'disabled'}>Continue</button></div>`;
+    app.querySelectorAll('[data-lg]').forEach(b => b.onclick = () => { const l = b.dataset.lg; su.langs = ['hi', 'gu'].filter(x => x === l ? !su.langs.includes(l) : su.langs.includes(x)); renderStart(); });
+    document.getElementById('suNext').onclick = () => { su.step = 1; renderStart(); window.scrollTo(0, 0); };
     return;
   }
-  if (pl.i >= items.length) { finishPlacement(false); return; }
-  const q = items[pl.i];
-  const isScript = /[\u0900-\u097F\u0A80-\u0AFF]/.test(q.q) && !q.q.startsWith('Which') && !q.q.startsWith('Pick');
-  app.innerHTML = `<div class="prog"><span class="small mute">Question ${pl.i + 1} of ${items.length}</span><div class="bar"><i style="width:${pl.i / items.length * 100}%"></i></div></div>
-    <section class="stage">
-    ${q.listen ? `<div>${sayBtn(q.listen, pl.lang, 'Play')}</div><p class="mute">${esc(q.q)}</p>` : isScript ? `<div class="big ${pl.lang}" lang="${pl.lang}">${esc(q.q)}</div><p class="mute">What does this mean?</p>` : `<p class="en">${esc(q.q)}</p>`}
-    <div class="opts">${q.opts.map((o, i) => `<button data-i="${i}" lang="${/[\u0900-\u097F\u0A80-\u0AFF]/.test(o) ? pl.lang : 'en'}" ${/[\u0900-\u097F]/.test(o) ? 'style="font-size:24px"' : ''}>${esc(o)}</button>`).join('')}
-    <button data-i="-1" class="mute">Not sure</button></div></section>`;
-  if (q.listen) speech.say(q.listen, pl.lang);
-  app.querySelectorAll('[data-i]').forEach(b => b.onclick = () => { if (+b.dataset.i === q.a) pl.right.push(pl.i); pl.i++; renderPlacement(); });
+  app.innerHTML = `${head(2)}<h1>Make it yours</h1>
+    <h2>What would you like more of?</h2><p class="small mute">Pick any. You'll still get a little of everything, because it all helps.</p>
+    <div class="opts pick">${WANTS.map(([k, a, b]) => pick(su.want.includes(k), `data-wt="${k}"`, a, b)).join('')}</div>
+    <h2>What are you into?</h2><p class="small mute">Used for your listening stories.</p>
+    <div class="row chips">${Object.entries(TOPICS).filter(([k]) => k !== 'daily').map(([k, v]) => `<button class="btn ghost" data-lk="${k}" aria-pressed="${su.likes.includes(k)}">${v}</button>`).join('')}</div>
+    <h2>How long each day?</h2><div class="opts pick">${MINS.map(([m, a, b]) => pick(su.mins === m, `data-mn="${m}"`, a, b)).join('')}</div>
+    <div class="row"><button class="btn big" id="suNext">${su.langs.some(l => !p.placed[l]) ? 'Next: find your level' : 'Save'}</button><button class="btn ghost" id="suBack">Back</button></div>`;
+  const tog = (arr, k) => arr.includes(k) ? arr.filter(x => x !== k) : [...arr, k];
+  app.querySelectorAll('[data-wt]').forEach(b => b.onclick = () => { su.want = tog(su.want, b.dataset.wt); renderStart(); });
+  app.querySelectorAll('[data-lk]').forEach(b => b.onclick = () => { su.likes = tog(su.likes, b.dataset.lk); renderStart(); });
+  app.querySelectorAll('[data-mn]').forEach(b => b.onclick = () => { su.mins = +b.dataset.mn; renderStart(); });
+  document.getElementById('suBack').onclick = () => { su.step = 0; renderStart(); };
+  document.getElementById('suNext').onclick = () => {
+    Object.assign(p, {setup: true, langs: su.langs, likes: su.likes, want: su.want, mins: su.mins});
+    su = null; override = null; sp.lang = rp.lang = ab.lang = li.lang = courseLang = null;
+    store.saveProfile();
+    const todo = myLangs().filter(l => !p.placed[l]);
+    if (todo.length) startPlacement(todo[0], todo.slice(1)); else { toast('Saved.'); location.hash = ''; render(); }
+  };
 }
-function finishPlacement(skipped) {
-  const lang = pl.lang, items = C[lang].placement, p = S.profile;
-  let summary = '';
-  if (!skipped) {
-    if (lang === 'hi') {
-      const units = items.filter((q, i) => q.unit && pl.right.includes(i)).map(q => q.unit);
-      p.known = [...new Set([...p.known, ...units])];
-      for (const uid of units) seedKnown(UNITS[uid].cards.map(c => c.id));
-      const lvl = pl.right.length;
-      summary = `${lvl} of ${items.length} right. ${units.length ? `You already know ${units.length} unit${units.length > 1 ? 's' : ''}: ${units.map(u => UNITS[u].title).join('; ')}. Those phrases go into review instead of new lessons.` : 'We\'ll start at unit 1. It moves quickly.'}`;
-    } else {
-      const reading = items.map((q, i) => q.reading && pl.right.includes(i)).filter(Boolean).length;
-      const lessons = reading >= 6 ? 6 : reading >= 4 ? 3 : 0;
-      for (let l = 0; l < lessons; l++) seedKnown(C.gu.script[l].items.map(x => x.id));
-      p.script = Math.max(p.script, lessons);
-      summary = lessons ? `You can already read a fair bit of Gujarati script, so the script course starts at lesson ${lessons + 1}.` : 'The script course starts from the first letters. You already read Devanagari, so it moves fast.';
-    }
-  } else summary = 'Starting from the beginning.';
-  p.placed[lang] = true;
-  store.saveProfile();
-  pl = null;
-  app.innerHTML = `<div class="kicker">${LANG[lang].name}</div><h1>You're set up</h1><p class="en">${esc(summary)}</p><div class="row"><button class="btn big" id="go">Start today's session</button></div>`;
-  document.getElementById('go').onclick = () => startSession(lang);
+
+// ---------- level test: understanding, reading and speaking are placed separately ----------
+const LV = ['A1', 'A2', 'B1', 'B2', 'C1'];
+const KNOW = [['New to me', ''], ['A few words', ''], ['I get the gist when people talk', 'I miss plenty'], ['I follow most everyday talk', ''], ['I understand nearly everything', '']];
+const TALK = [['Not really', ''], ['Words and set phrases', ''], ['Simple conversations', ''], ['Most things I want to say', '']];
+let pl = null;
+function startPlacement(lang, queue = []) { pl = {v: 2, lang, queue, phase: 'know', know: null, talk: null, lv: 0, passed: -1, tried: [], r: 0, w: 0, qs: null, opts: null, read: 0, ri: 0}; if (route() === 'placement') render(); else location.hash = 'placement'; }
+const levelName = n => n < 0 ? 'Just starting' : `${LV[n]} · ${LEVELS[LV[n]]}`;
+// The first unit of each level in this language's course.
+const levelStarts = lang => LV.map(l => ({l, i: C[lang].syllabus.findIndex(s => s.level === l)})).filter(x => x.i >= 0);
+function hearLevel(lv) { pl.lv = lv; pl.r = 0; pl.w = 0; pl.qs = shuffle(C[pl.lang].test.hear[LV[lv]]); pl.opts = null; }
+// Three right out of four passes a level and moves up; two wrong fails it and moves down.
+function hearAnswer(ok) {
+  if (ok) pl.r++; else pl.w++;
+  pl.opts = null;
+  if (pl.r < 3 && pl.w < 2) return;
+  const pass = pl.r >= 3; pl.tried.push(pl.lv);
+  if (pass) pl.passed = Math.max(pl.passed, pl.lv);
+  const nx = pass ? pl.lv + 1 : pl.lv - 1;
+  if (nx >= 0 && nx < LV.length && !pl.tried.includes(nx) && nx > pl.passed) hearLevel(nx); else pl.phase = 'read';
+}
+function renderPlacement() {
+  const lang = pl.lang, L = LANG[lang], T = C[lang].test;
+  document.body.dataset.lang = lang; SAY.length = 0;
+  const again = () => { renderPlacement(); window.scrollTo(0, 0); };
+  if (pl.phase === 'know') {
+    const block = (title, arr, key) => `<h2>${title}</h2><div class="opts pick">${arr.map(([a, b], i) => `<button data-${key}="${i}" aria-pressed="${pl[key] === i}"><b>${a}</b>${b ? ` <span class="small mute">${b}</span>` : ''}</button>`).join('')}</div>`;
+    app.innerHTML = `<div class="kicker">${L.name} · your level</div><h1>How much ${L.name} do you know?</h1><p>This sets where the questions start. Then there are a few quick ones, about 2 to 4 minutes.</p>
+      ${block('Understanding', KNOW, 'know')}${block('Speaking', TALK, 'talk')}
+      <div class="row"><button class="btn big" id="go" ${pl.know == null || pl.talk == null ? 'disabled' : ''}>Continue</button><button class="btn ghost" id="later">Do this later</button></div>`;
+    for (const k of ['know', 'talk']) app.querySelectorAll(`[data-${k}]`).forEach(b => b.onclick = () => { pl[k] = +b.dataset[k]; renderPlacement(); });
+    document.getElementById('go').onclick = () => { if (pl.know === 0) pl.phase = 'read'; else { pl.phase = 'hear'; hearLevel(pl.know - 1); } again(); };
+    document.getElementById('later').onclick = () => { const q = pl.queue; if (q.length) startPlacement(q[0], q.slice(1)); else { pl = null; location.hash = ''; } };
+    return;
+  }
+  if (pl.phase === 'hear') {
+    const q = pl.qs[pl.r + pl.w];
+    if (!pl.opts) { pl.opts = shuffle(q.slice(2)); pl.say = true; }
+    app.innerHTML = `<div class="kicker">${L.name} · understanding</div><section class="stage"><div>${sayBtn(q[0], lang, 'Play')}</div><div class="big" style="font-size:28px">${esc(q[1])}</div><p class="mute">What does this mean?</p>
+      <div class="opts">${pl.opts.map((o, i) => `<button data-i="${i}">${esc(o)}</button>`).join('')}<button data-i="-1" class="mute">Not sure</button></div>
+      <p class="small mute">The questions get harder until you reach your level, so it's normal to miss some. Pick "Not sure" rather than guessing.</p></section>`;
+    if (pl.say) { pl.say = false; speech.say(q[0], lang); }
+    app.querySelectorAll('[data-i]').forEach(b => b.onclick = () => { hearAnswer(pl.opts[+b.dataset.i] === q[2]); again(); });
+    return;
+  }
+  if (pl.phase === 'read') {
+    const q = T.read[pl.ri];
+    if (!q) { pl.phase = 'result'; return again(); }
+    if (!pl.opts) pl.opts = shuffle(q.slice(1));
+    app.innerHTML = `<div class="kicker">${L.name} · reading</div><div class="prog still"><span class="small mute">${pl.ri + 1} of ${T.read.length}</span><div class="bar"><i style="width:${pl.ri / T.read.length * 100}%"></i></div></div>
+      <section class="stage"><div class="huge ${lang}" lang="${lang}">${esc(q[0])}</div><p class="mute">How do you say this word?</p>
+      <div class="opts">${pl.opts.map((o, i) => `<button data-i="${i}">${esc(o)}</button>`).join('')}<button data-i="-1" class="mute">Not sure</button></div>
+      <div class="row"><button class="btn ghost" id="noRead">I can't read this script${pl.ri ? ' well' : ''}</button></div></section>`;
+    app.querySelectorAll('[data-i]').forEach(b => b.onclick = () => { if (pl.opts[+b.dataset.i] === q[1]) pl.read++; pl.ri++; pl.opts = null; again(); });
+    document.getElementById('noRead').onclick = () => { pl.phase = 'result'; again(); };
+    return;
+  }
+  const p = S.profile, starts = levelStarts(lang), cur = p.pos[lang].u, had = p.placed[lang];
+  const sug = Math.min(starts.length - 1, Math.max(0, starts.findIndex(x => LV.indexOf(x.l) > pl.passed) < 0 ? starts.length - 1 : starts.findIndex(x => LV.indexOf(x.l) > pl.passed)));
+  if (pl.pick == null) pl.pick = sug;
+  const s = starts[pl.pick], unit = C[lang].syllabus[s.i], total = T.read.length;
+  app.innerHTML = `<div class="kicker">${L.name} · your level</div><h1>Here's where you are</h1>
+    <div class="panel lvl"><div><span class="small mute">Understanding</span><b>${pl.passed >= LV.length - 1 ? 'C1 · you passed every level' : levelName(pl.passed)}</b></div>
+      <div><span class="small mute">Reading</span><b>${pl.read >= 5 ? 'You read it well' : pl.read >= 3 ? 'Getting there' : pl.read ? 'A few letters' : 'Not yet'}</b></div>
+      <div><span class="small mute">Speaking</span><b>${TALK[pl.talk || 0][0]}</b> <span class="small mute">(as you told us)</span></div></div>
+    <h2>Your course starts at ${s.l}</h2><div class="panel"><b>${esc(unit.title)}</b><p class="small" style="margin:4px 0 0">You'll learn to: ${esc(unit.can.charAt(0).toLowerCase() + unit.can.slice(1))}.</p></div>
+    <div class="row"><button class="btn ghost" id="easier" ${pl.pick ? '' : 'disabled'}>Start easier</button><button class="btn ghost" id="harder" ${pl.pick < starts.length - 1 ? '' : 'disabled'}>Start harder</button></div>
+    ${had && cur !== s.i ? `<p class="small">You're now at unit ${cur + 1}. Starting here would move you ${s.i > cur ? 'ahead' : 'back'} to unit ${s.i + 1}. What you've learned stays saved either way.</p>` : ''}
+    <div class="row">${had ? `<button class="btn big" id="keep">Keep my place</button><button class="btn ghost" id="ok">Move to ${s.l}</button>` : '<button class="btn big" id="ok">Looks right</button>'}</div>
+    <p class="small mute">This is a quick estimate, and family hasn't checked the questions yet. You can retake it in Settings.</p>`;
+  document.getElementById('easier').onclick = () => { pl.pick--; renderPlacement(); };
+  document.getElementById('harder').onclick = () => { pl.pick++; renderPlacement(); };
+  document.getElementById('ok').onclick = () => finishPlacement(s.i);
+  const k = document.getElementById('keep'); if (k) k.onclick = () => finishPlacement(null);
+}
+function finishPlacement(at) {
+  const lang = pl.lang, p = S.profile, q = pl.queue;
+  p.reads = {...p.reads, [lang]: pl.read >= 4}; p.level = {...p.level, [lang]: pl.passed}; p.talk = {...p.talk, [lang]: pl.talk || 0};
+  if (lang === 'gu') {
+    const lessons = pl.read >= 5 ? C.gu.script.length : pl.read === 4 ? 7 : pl.read >= 2 ? 4 : 0;
+    if (lessons > p.script) { seedKnown(shuffle(C.gu.script.slice(p.script, lessons).flatMap(x => x.items.map(y => y.id))).slice(0, 10)); p.script = lessons; }
+  }
+  if (at != null) {
+    const had = p.placed[lang], old = p.pos[lang].u;
+    if (!had || at !== old) { p.pos[lang] = {u: at, c: 0}; p.startAt = {...p.startAt, [lang]: !had || at > old ? at : Math.min((p.startAt || {})[lang] || 0, at)}; }
+    // A few phrases from the skipped units go into review, as a check that they really are known.
+    if (!had || at > old) seedKnown(shuffle(C[lang].units.filter((u, i) => u && !u.drafted && i < at).slice(-3).flatMap(u => u.cards.map(c => c.id))).slice(0, 12));
+    if (!lis(lang).min) lis(lang).lvl = [1, 2, 3, 5, 6, 7][pl.passed + 1];
+  }
+  p.placed[lang] = true; p.setup = true;
+  store.saveProfile(); ensureDrafts();
+  if (q.length) { startPlacement(q[0], q.slice(1)); return; }
+  pl = null; toast('You\'re set up.'); location.hash = ''; if (route() === '') render();
 }
 
 // ---------- home ----------
@@ -1404,7 +1532,7 @@ function stats(lang) {
   const due = ids.filter(id => S.cards[id].due <= now + DAY).length;
   const units = C[lang].units;
   const p = S.profile.pos[lang];
-  const done = units.filter((u, i) => i < p.u || S.profile.known.includes(u.id)).length;
+  const done = Math.min(p.u, C[lang].syllabus.length) + units.filter((u, i) => i >= p.u && S.profile.known.includes(u.id)).length;
   return {learned: ids.length, due, done, total: C[lang].syllabus.length};
 }
 function renderHome() {
@@ -1412,7 +1540,7 @@ function renderHome() {
   const lang = override || tl.lang;
   document.body.dataset.lang = lang;
   const L = LANG[lang];
-  const st = stats(lang), sg = stats(other(lang));
+  const st = stats(lang);
   const last28 = [];
   for (let i = 27; i >= 0; i--) { const d = dayKey(new Date(Date.now() - i * DAY)); const e = S.profile.days.filter(x => x.d === d); last28.push(e.length ? e[e.length - 1].l : ''); }
   const est = Math.min(10, Math.max(5, Math.round(st.due * 0.25 + 4)));
@@ -1425,27 +1553,27 @@ function renderHome() {
     <div>
       <div class="small" style="opacity:.85">${doneToday ? 'Done for today' : 'Today'}</div>
       <h1 style="color:inherit">${L.name}${doneToday ? ' ✓' : ''}</h1>
-      <p>${doneToday ? `Nice work. Tomorrow is ${LANG[other(lang)].name}. You can do an extra round if you like.` : `About ${est} minutes · ${st.due} to review${S.profile.placed[lang] ? '' : ' · starts with a 3-minute check'}`}</p>
+      <p>${doneToday ? `Nice work. Tomorrow is ${LANG[nextLang(lang)].name}. You can do an extra round if you like.` : `About ${est} minutes · ${st.due} to review${S.profile.placed[lang] ? '' : ' · starts with a short level check'}`}</p>
       <div class="row"><button class="btn big" id="start">${doneToday ? 'Extra round' : 'Start'}</button>
-      <button class="btn ghost" id="swap">Do ${LANG[other(lang)].name} instead</button></div>
+      ${myLangs().length > 1 ? `<button class="btn ghost" id="swap">Do ${LANG[other(lang)].name} instead</button>` : ''}</div>
     </div>
     <div class="word ${lang}" lang="${lang}" aria-hidden="true">${esc(L.word)}</div>
   </section>
   ${streakPanel()}
   <div class="grid2">
-    ${['hi', 'gu'].map(l => { const s = l === lang ? st : sg; const extra = l === 'gu' ? `<p class="small">Script: lesson ${Math.min(S.profile.script, C.gu.script.length)} of ${C.gu.script.length} done</p><div class="bar gu"><i style="width:${S.profile.script / C.gu.script.length * 100}%"></i></div>` : `<p class="small">Writing drills: ${Math.min(S.profile.writeNext, C.hi.writing.length)} of ${C.hi.writing.length}</p><div class="bar hi"><i style="width:${S.profile.writeNext / C.hi.writing.length * 100}%"></i></div>`;
+    ${myLangs().map(l => { const s = l === lang ? st : stats(l); const extra = l === 'gu' ? `<p class="small">Script: lesson ${Math.min(S.profile.script, C.gu.script.length)} of ${C.gu.script.length} done</p><div class="bar gu"><i style="width:${S.profile.script / C.gu.script.length * 100}%"></i></div>` : `<p class="small">Writing drills: ${Math.min(S.profile.writeNext, C.hi.writing.length)} of ${C.hi.writing.length}</p><div class="bar hi"><i style="width:${S.profile.writeNext / C.hi.writing.length * 100}%"></i></div>`;
       return `<div class="panel"><h3 style="margin-top:0">${LANG[l].name} <span class="${l} mute" lang="${l}">${esc(LANG[l].word)}</span></h3>
       <p class="small">Units: ${s.done} of ${s.total} · ${s.learned} cards learned · ${s.due} due</p><div class="bar ${l}"><i style="width:${s.done / s.total * 100}%"></i></div>${extra}</div>`; }).join('')}
     <div class="panel"><h3 style="margin-top:0">Last four weeks</h3><div class="log">${last28.map((l, i) => `<span class="${l}" title="${l ? LANG[l].name : 'no practice'}"></span>`).join('')}</div>
       <p class="small mute" style="margin-top:8px"><span style="color:var(--hi)">■</span> Hindi <span style="color:var(--gu)">■</span> Gujarati</p></div>
   </div>
   <h2>Understood listening</h2>
-  <div class="panel">${listenMeter('hi')}<div style="height:12px"></div>${listenMeter('gu')}<div class="row"><a class="btn" href="#listen">Listen to a story</a></div>
+  <div class="panel">${myLangs().map(l => listenMeter(l)).join('<div style="height:12px"></div>')}<div class="row"><a class="btn" href="#listen">Listen to a story</a></div>
     ${replayDue(lang) ? '<p class="small">You have an old story to replay and see how far you\'ve come.</p>' : ''}</div>
   <h2>Also</h2>
   <div class="row"><a class="btn ghost" href="#speak">Make your own sentences</a><a class="btn ghost" href="#write">Free writing practice</a><a class="btn ghost" href="#family">Ask family to check lessons</a><a class="btn ghost" href="#course">See your roadmap</a><a class="btn ghost" href="#abc">Alphabet</a><a class="btn ghost" href="#rules">Grammar rules</a></div>`;
   document.getElementById('start').onclick = () => { override = null; startSession(lang); };
-  document.getElementById('swap').onclick = () => { override = other(lang); renderHome(); };
+  const sw = document.getElementById('swap'); if (sw) sw.onclick = () => { override = other(lang); renderHome(); };
 }
 
 // ---------- letter add-ons: marks that change the sound ----------
@@ -1579,7 +1707,7 @@ function renderAbc() {
   document.body.dataset.lang = lang;
   SAY.length = 0;
   const learned = S.profile.abc[lang] || 0;
-  const tabs = `<div class="tabs" role="group" aria-label="Language">${['hi', 'gu'].map(l => `<button data-l="${l}" aria-pressed="${l === lang}">${LANG[l].name}</button>`).join('')}</div>`;
+  const tabs = `${langTabs(lang)}`;
   let practice = `<div class="row"><button class="btn" id="abNext">What comes next?</button><button class="btn ghost" id="abRow">Put a row in order</button></div>`;
   if (ab.mode === 'next') practice = `<section class="stage" style="min-height:0">${abcNextHTML(lang, ab.q, 'Practice')}</section>`;
   if (ab.mode === 'row') practice = `<section class="stage" style="min-height:0">${abcOrderHTML(lang, ab.row, {label: 'Practice'})}</section>`;
@@ -1600,12 +1728,18 @@ function renderAbc() {
 
 // ---------- Claude drafts the planned units ----------
 const drafting = {};
+function learnerLine(lang) {
+  const p = S.profile, lv = (p.level || {})[lang];
+  if (lv == null) return lang === 'gu' ? 'The learner reads Devanagari, speaks some Hindi and is still getting used to Gujarati script, so keep sentences short.' : 'The learner reads Devanagari and speaks intermediate Hindi.';
+  const talk = ['cannot really speak it yet', 'can say words and set phrases', 'can hold simple conversations', 'can say most things they want to'][(p.talk || {})[lang] || 0];
+  return `The learner ${lv < 0 ? 'is a beginner' : `understands ${LV[lv]}-level speech`}, ${talk}, and ${canRead(lang) ? 'reads' : "can't yet read"} ${scriptName(lang)}.${myLangs().length > 1 ? ` They are also learning ${LANG[other(lang)].name}.` : ''}`;
+}
 function unitPrompt(lang, idx) {
   const s = C[lang].syllabus[idx], L = LANG[lang].name, O = LANG[other(lang)].name;
   const u0 = C[lang].units[Math.min(1, C[lang].units.length - 1)];
   const sample = JSON.stringify({dialogue: u0.dialogue.slice(0, 2), phrases: u0.phrases.slice(0, 2)});
-  const prev = C[lang].units.slice(-4).map(u => u.title).join('; ');
-  return `You are writing unit ${idx + 1} of a ${L} course. The learner wants to sound natural: teach what people really say to family and friends, not textbook-formal language. Label registers honestly. ${lang === 'gu' ? 'The learner reads Devanagari, speaks some Hindi and is still getting used to Gujarati script, so keep sentences short.' : 'The learner reads Devanagari and speaks intermediate Hindi.'}
+  const prev = C[lang].units.filter((u, i) => u && i < idx).slice(-4).map(u => u.title).join('; ');
+  return `You are writing unit ${idx + 1} of a ${L} course. The learner wants to sound natural: teach what people really say to family and friends, not textbook-formal language. Label registers honestly. ${learnerLine(lang)}
 Unit plan. Title: "${s.title}". Level: ${s.level}. Goal: the learner can ${s.can.charAt(0).toLowerCase() + s.can.slice(1)}. Theme: ${s.theme}. Grammar pattern: ${s.pattern}.
 Earlier units: ${prev}. Don't repeat their phrases.
 Write:
@@ -1631,34 +1765,45 @@ function cleanUnit(lang, idx, r) {
   }
   return unit;
 }
-async function draftUnit(lang, quiet) {
-  const idx = C[lang].units.length;
-  if (!ai.s || drafting[lang] || idx >= C[lang].syllabus.length) return;
-  drafting[lang] = true;
+// The next unit to write: the learner's current one if it's missing, otherwise the one after it.
+function nextDraft(lang) {
+  const u = S.profile.pos[lang].u;
+  for (const i of [u, u + 1]) if (i < C[lang].syllabus.length && !C[lang].units[i]) return i;
+  return -1;
+}
+function draftUnit(lang, quiet) {
+  if (drafting[lang]) return drafting[lang];
+  const idx = nextDraft(lang);
+  if (!ai.s || idx < 0) return Promise.resolve();
+  drafting[lang] = writeUnit(lang, idx, quiet).finally(() => { drafting[lang] = null; if (route() === 'course') renderCourse(); });
   if (route() === 'course') renderCourse();
+  return drafting[lang];
+}
+async function writeUnit(lang, idx, quiet) {
+  await null;
   try {
     let unit = null;
     for (let tries = 0; tries < 2 && !unit; tries++) { try { unit = cleanUnit(lang, idx, await askJSON(unitPrompt(lang, idx))); } catch (e) { if (e && e.code === 'rate_limited') throw e; } }
     if (!unit) throw new Error('bad');
-    if (C[lang].units.length !== idx) return;
-    S.drafts[lang + '_' + idx] = unit;
-    store.saveDraft(lang + '_' + idx);
+    if (C[lang].units[idx]) return;
+    S.drafts[draftKey(lang, idx)] = unit;
+    store.saveDraft(draftKey(lang, idx));
     registerUnit(lang, unit, idx, true);
     if (!quiet) toast(`Your next ${LANG[lang].name} unit is ready: ${unit.title}`);
   } catch (e) {
     if (!quiet) toast(e && e.code === 'rate_limited' ? 'Busy right now. The next unit will be generated later.' : 'Could not generate the next unit just now.');
-  } finally { drafting[lang] = false; if (route() === 'course') renderCourse(); }
+  }
 }
 // Keep the next unit written ahead of time, so a session never runs out.
 function ensureDrafts() {
-  for (const lang of ['hi', 'gu']) if (S.profile.pos[lang].u >= C[lang].units.length - 1) draftUnit(lang, true);
+  for (const lang of myLangs()) if (S.profile.placed[lang] && nextDraft(lang) >= 0) draftUnit(lang, true);
 }
 
 // ---------- listening: stories at your level, and the understood-time counter ----------
 // Rating options: [stored %, label]. Time counts as "understood" from about a third upwards.
 const PCTS = [[15, 'Almost nothing', 'under a third'], [40, 'The gist', 'a third to a half'], [65, 'More than half', 'half to 80%'], [90, 'Nearly everything', 'over 80%']];
 const pctLabel = p => (PCTS.find(x => x[0] === p) || PCTS[1])[1].toLowerCase();
-const TOPICS = {family: 'Family life', cricket: 'Cricket commentary', festival: 'Festivals and culture', faith: 'Temple and epics', song: 'Songs and films', funny: 'Something funny', daily: 'Everyday life'};
+const TOPICS = {family: 'Family life', cricket: 'Cricket commentary', festival: 'Festivals and culture', faith: 'Temple and epics', song: 'Songs and films', travel: 'Travel', funny: 'Something funny', daily: 'Everyday life'};
 const LIS_LEVELS = ['', '6 very short sentences (3 to 5 words), present tense, with lots of repetition', '8 short sentences (4 to 6 words), simple present, with key words repeated', '10 short sentences, present and simple past, common words only', '12 sentences, past and future mixed, everyday vocabulary', '14 natural sentences with some connected clauses', '16 natural sentences at everyday conversational level, with common idioms', '18 sentences of rich, natural speech with idioms and opinions', '20 sentences as told by a fluent native storyteller, nothing simplified'];
 const lis = lang => { const p = S.profile; if (!p.lis) p.lis = defProfile().lis; return p.lis[lang]; };
 const REPLAY_AFTER = 21 * DAY;
@@ -1683,7 +1828,7 @@ async function makeStory(lang, topic) {
   const known = shuffle(Object.keys(S.cards).map(id => ITEMS[id]).filter(x => x && x.lang === lang && (x.kind === 'phrase' || x.kind === 'word'))).slice(0, 25).map(x => x.t);
   const recent = storyList(lang).slice(0, 6).map(([, s]) => s.title).join('; ');
   const r = await askJSON(`Write a short listening story in natural spoken ${L}, the way people really talk, for a learner. Topic: ${TOPICS[topic]}.
-Difficulty: ${LIS_LEVELS[lvl]}. ${lang === 'gu' ? 'The learner knows everyday Hindi, so words shared with Hindi help, but write real Gujarati.' : 'The learner speaks basic Hindi and knows cricket words.'}
+Difficulty: ${LIS_LEVELS[lvl]}. ${learnerLine(lang)}
 The learner should be able to follow roughly half to three quarters of it by ear. Make it interesting, with a small surprise or joke. Reuse new words two or three times so they can be guessed from context.
 ${known.length ? `Words and phrases they know (use some where they fit): ${known.join(' | ')}.` : ''}${recent ? ` Don't repeat these stories: ${recent}.` : ''}
 Write original text: no real song lyrics or quoted film lines. Script: ${scriptName(lang)}. ${lang === 'gu' ? 'Romanize like: kem cho, mane bhūkh lāgī che.' : 'Romanize simply, like: main ja raha hoon.'}
@@ -1697,7 +1842,7 @@ Give 4 key words that unlock the story and 3 questions about meaning.`);
 }
 // Without Claude: the dialogue of a unit you've reached.
 function unitStory(lang) {
-  const us = C[lang].units.slice(0, Math.max(1, S.profile.pos[lang].u + 1));
+  const us = C[lang].units.slice(0, Math.max(1, S.profile.pos[lang].u + 1)).filter(Boolean);
   const u = us[Math.floor(Math.random() * us.length)];
   return {lang, topic: 'unit', lvl: lis(lang).lvl, title: u.title, lines: u.lines.map(l => [l.t, l.tr, l.en]), key: [], qs: [], at: Date.now(), runs: []};
 }
@@ -1726,11 +1871,11 @@ function renderListen() {
   if (li.st) return renderStory();
   const rd = replayDue(lang), past = storyList(lang).slice(0, 12);
   app.innerHTML = `<h1>Listen</h1><p>Short stories at your level. Listen first, without reading. You don't need every word: following the story is what counts.</p>
-    <div class="tabs" role="group" aria-label="Language">${['hi', 'gu'].map(l => `<button data-l="${l}" aria-pressed="${l === lang}">${LANG[l].name}</button>`).join('')}</div>
+    ${langTabs(lang)}
     <div class="panel">${listenMeter(lang)}<p class="small mute" style="margin-bottom:0">This counts time spent on ${LANG[lang].name} you could mostly follow. It grows as you listen, here or anywhere else.</p></div>
     ${rd ? `<div class="trick"><span class="kicker">Then and now</span><p>On ${new Date(rd[1].runs[0].at).toLocaleDateString()} you followed ${pctLabel(rd[1].runs[0].p)} of “${esc(rd[1].title)}”. How much do you follow now?</p><button class="btn" data-story="${esc(rd[0])}">Listen again</button></div>` : ''}
     <h2>New story</h2>${li.busy ? '<p class="mute">Generating a story at your level…</p>' : ai.s
-      ? `<div class="row">${Object.entries(TOPICS).map(([k, v]) => `<button class="btn ghost" data-topic="${k}">${v}</button>`).join('')}</div><p class="small mute">Level ${lis(lang).lvl} of 8. It moves up or down with how much you follow.</p>`
+      ? `<div class="row">${Object.entries(TOPICS).sort((a, b) => (S.profile.likes || []).includes(b[0]) - (S.profile.likes || []).includes(a[0])).map(([k, v]) => `<button class="btn ghost" data-topic="${k}">${v}</button>`).join('')}</div><p class="small mute">Level ${lis(lang).lvl} of 8. It moves up or down with how much you follow.</p>`
       : '<div class="row"><button class="btn" id="unitSt">Listen to a unit dialogue</button></div><p class="small mute">New stories need Claude, which works when you open Rozana on claude.ai while signed in.</p>'}
     <h2>Listened somewhere else?</h2><p class="small mute">Family talk, a show, or match commentary in ${LANG[lang].name} counts too, as long as you were paying attention and not reading English subtitles.</p>
     <div class="row"><label>Minutes <input type="number" id="logMin" min="1" max="600" inputmode="numeric" style="width:90px"></label><label>I followed <select id="logPct">${PCTS.map(([v, a, b]) => `<option value="${v}" ${v === 40 ? 'selected' : ''}>${a} (${b})</option>`).join('')}</select></label><button class="btn ghost" id="logGo">Add</button></div>
@@ -1804,7 +1949,7 @@ function renderCourse() {
   document.body.dataset.lang = lang;
   SAY.length = 0;
   const p = S.profile.pos[lang], syl = C[lang].syllabus, units = C[lang].units;
-  const tabs = `<div class="tabs" role="group" aria-label="Language">${['hi', 'gu'].map(l => `<button data-l="${l}" aria-pressed="${l === lang}">${LANG[l].name}</button>`).join('')}</div>`;
+  const tabs = `${langTabs(lang)}`;
   const state = i => (i < p.u || (units[i] && S.profile.known.includes(units[i].id))) ? 'done' : i === p.u ? 'now' : 'later';
   const nodes = [];
   // Script and alphabet come first.
@@ -1813,13 +1958,13 @@ function renderCourse() {
     C.gu.script.forEach((L, i) => nodes.push({key: 's' + i, level: 'A1', sec: 'Script', icon: toGu('क'), title: `Script ${i + 1}: ${L.title}`, can: 'Read and write: ' + L.items.map(x => x.t).join(' '), st: i < S.profile.script ? 'done' : i === S.profile.script ? 'now' : 'later',
       body: `<p>${esc(L.note)}</p><div class="letters">${L.items.map(x => `<button class="letter" data-ex="${esc(x.id)}"><span class="g gu" lang="gu">${esc(x.t)}</span><span class="d">= ${esc(x.dev)} <span class="mute">${esc(x.sound)}</span></span><span class="gu" lang="gu">${esc(x.ex)}</span><span class="small mute">${esc(x.extr)}, ${esc(x.exen)}</span></button>`).join('')}</div>`}));
   }
-  nodes.push({key: 'abc', level: lang === 'gu' ? 'A1' : 'A2', sec: lang === 'gu' ? 'Script' : null, icon: lang === 'gu' ? 'અ' : 'अ', title: 'The alphabet in order', can: `Say the alphabet in order and know the 5 × 5 grid (${abcN} of ${abcT} rows)`, st: abcN >= abcT ? 'done' : (lang === 'hi' || S.profile.script >= C.gu.script.length) ? 'now' : 'later', body: `<p>One row per session. <a href="#abc">Open the alphabet page</a> to see the whole grid and practise.</p>`});
+  nodes.push({key: 'abc', level: 'A1', sec: lang === 'gu' ? 'Script' : null, icon: lang === 'gu' ? 'અ' : 'अ', title: 'The alphabet in order', can: `Say the alphabet in order and know the 5 × 5 grid (${abcN} of ${abcT} rows)`, st: abcN >= abcT ? 'done' : (lang === 'hi' || S.profile.script >= C.gu.script.length) ? 'now' : 'later', body: `<p>One row per session. <a href="#abc">Open the alphabet page</a> to see the whole grid and practise.</p>`});
   syl.forEach((s, i) => {
     const u = units[i], st = state(i);
     let body;
     if (u) body = unitDetail(u, lang);
-    else if (drafting[lang] && i === units.length) body = '<p class="mute">Generating this unit…</p>';
-    else body = `<p class="mute">Planned. Claude writes this unit from the plan when you get close, and family can check it.</p><p class="small"><b>Grammar pattern:</b> ${esc(s.pattern)} · <b>Theme:</b> ${esc(s.theme)}</p>${ai.s && i === units.length ? '<button class="btn ghost" id="draftNow">Write it now</button>' : ''}`;
+    else if (drafting[lang] && i === nextDraft(lang)) body = '<p class="mute">Generating this unit…</p>';
+    else body = `<p class="mute">Planned. Claude writes this unit from the plan when you get close, and family can check it.</p><p class="small"><b>Grammar pattern:</b> ${esc(s.pattern)} · <b>Theme:</b> ${esc(s.theme)}</p>${ai.s && i === nextDraft(lang) ? '<button class="btn ghost" id="draftNow">Write it now</button>' : ''}`;
     nodes.push({key: 'u' + i, level: s.level, num: i + 1, title: s.title, can: s.can, pattern: s.pattern, st, drafted: u && u.drafted, planned: !u, body});
   });
   const canNow = syl.filter((s, i) => state(i) === 'done'), nowU = syl[p.u], soon = syl.slice(p.u + 1, p.u + 4);
@@ -1860,7 +2005,7 @@ function renderWrite() {
   const it = ITEMS[wr.id];
   const opts = pool.map(x => `<option value="${esc(x.id)}" ${x.id === it.id ? 'selected' : ''}>${esc(x.t)}  ${esc(x.kind === 'letter' ? '= ' + x.dev : x.en)}</option>`).join('');
   app.innerHTML = `<h1>Writing practice</h1>
-    <div class="tabs" role="group" aria-label="Language">${['hi', 'gu'].map(l => `<button data-l="${l}" aria-pressed="${l === lang}">${l === 'hi' ? 'Hindi words' : 'Gujarati letters'}</button>`).join('')}</div>
+    ${langTabs(lang, l => l === 'hi' ? 'Hindi words' : 'Gujarati letters')}
     <div class="row"><label for="pick" style="flex:none">Practise</label><select id="pick" style="max-width:360px">${opts}</select><button class="btn ghost" id="rand">Random</button></div>
     <div class="row" style="margin:12px 0">${sayBtn(it.kind === 'letter' ? it.ex : it.t, lang)}<span class="big ${lang}" lang="${lang}" style="font-size:40px">${esc(it.t)}</span><span class="tr">${esc(it.kind === 'letter' ? it.dev + ' · ' + it.sound : it.tr + ' · ' + it.en)}</span></div>
     ${it.focus ? `<p class="small mute">Focus: ${esc(it.focus)}</p>` : ''}
@@ -1953,8 +2098,9 @@ function renderSettings() {
         <p class="small mute">If one voice sounds unnatural, especially in Gujarati, try the other.</p>
         <div class="row">${sayBtn('क्या हाल है? सब बढ़िया?', 'hi', 'Test Hindi')}${sayBtn('કેમ છો? મજામાં?', 'gu', 'Test Gujarati')}</div></div>
       <div><b>Sync</b><p class="small">${S.mode === 'sync' ? 'On. Your progress follows you between phone and laptop.' : S.mode === 'offline' ? 'Could not reach sync this time. Progress is on this device only until you reload.' : 'Off: not signed in. Progress is on this device only.'}</p></div>
-      <div><b>Placement</b><p class="small">Hindi: ${p.placed.hi ? 'done' : 'not yet'} · Gujarati: ${p.placed.gu ? 'done' : 'not yet'}</p>
-        <div class="row"><button class="btn ghost" data-pl="hi">Retake Hindi check</button><button class="btn ghost" data-pl="gu">Retake Gujarati check</button></div></div>
+      <div><b>Your plan</b><p class="small">${myLangs().map(l => LANG[l].name).join(' and ')} · ${p.mins || 10} minutes a day</p><div class="row"><a class="btn ghost" href="#start">Change languages and preferences</a></div></div>
+      <div><b>Your level</b><p class="small">${myLangs().map(l => `${LANG[l].name}: ${!p.placed[l] ? 'not checked yet' : (p.level || {})[l] == null ? 'checked with the older, shorter test' : levelName(p.level[l])}`).join(' · ')}</p>
+        <div class="row">${myLangs().map(l => `<button class="btn ghost" data-pl="${l}">${p.placed[l] ? 'Retake' : 'Take'} the ${LANG[l].name} check</button>`).join('')}</div></div>
       <div><b>Reset</b><p class="small">Clears every card and all progress. Family feedback stays.</p><button class="btn ghost" id="reset">${resetArm ? 'Tap again to erase everything' : 'Reset my progress'}</button></div>
     </div>`;
   const rate = document.getElementById('rate');
@@ -1977,8 +2123,9 @@ function renderSettings() {
 const route = () => location.hash.replace(/^#/, '');
 function render() {
   const r = route();
+  document.querySelector('header nav').hidden = ['', 'start', 'placement'].includes(r) && (isNew() || !S.profile.setup || !myLangs().some(l => S.profile.placed[l]) && r === 'placement');
   for (const a of document.querySelectorAll('header nav a')) {
-    const navR = ['session', 'placement'].includes(r) ? '' : r;
+    const navR = ['session', 'placement', 'start'].includes(r) ? '' : r;
     if (a.dataset.r === navR) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }
   if (activePad && r !== 'session' && r !== 'write') { activePad.stop(); activePad = null; }
@@ -1986,6 +2133,8 @@ function render() {
   if (r !== 'listen') stopStory();
   if (r === 'session') return run ? renderSession() : (location.hash = '');
   if (r === 'placement') return pl ? renderPlacement() : (location.hash = '');
+  if (r !== 'start') su = null;
+  if (r === 'start') return renderStart();
   if (r === 'course') return renderCourse();
   if (r === 'write') return renderWrite();
   if (r === 'speak') return renderSpeak();
@@ -1994,6 +2143,7 @@ function render() {
   if (r === 'listen') return renderListen();
   if (r === 'family') return renderFamily();
   if (r === 'settings') return renderSettings();
+  if (isNew()) { location.hash = 'start'; return; }
   renderHome();
 }
 addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
@@ -2003,8 +2153,9 @@ async function start(saved) {
   await Promise.all([store.init(), speech.init(), ai.init(), dict.init()]);
   registerDrafts();
   ensureDrafts();
-  if (saved && saved.run) run = saved.run;
-  if (saved && saved.pl) pl = saved.pl;
+  // Sessions and checks started before version 2 use old unit numbers, so they aren't resumed.
+  if (saved && saved.run && saved.run.v === 2) run = saved.run;
+  if (saved && saved.pl && saved.pl.v === 2) pl = saved.pl;
   const h = window.claude && window.claude.hot;
   if (h) h.snapshot(() => ({run, pl}));
   render();
